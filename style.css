@@ -9485,6 +9485,7 @@ html body #gm-root.gm-root {
   position: absolute !important;
   top: max(12px, calc(env(safe-area-inset-top, 0px) + 8px)) !important;
   left: max(12px, calc(env(safe-area-inset-left, 0px) + 8px)) !important;
+  max-width: calc(100vw - max(24px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px) + 16px)) !important;
   z-index: 9590 !important;
   display: flex !important;
   flex-direction: column !important;
@@ -9524,7 +9525,8 @@ html body #gm-root.gm-root .gm-topbar {
 html body #gm-root.gm-root .gm-topbar.hidden { display: none !important; }
 
 html body #gm-root.gm-root .gm-hamburger,
-html body #gm-root.gm-root .gm-chat-btn {
+html body #gm-root.gm-root .gm-chat-btn,
+html body #gm-root.gm-root .gm-inv-btn {
   position: relative !important;
   pointer-events: auto !important;
   width: 38px !important;
@@ -9544,6 +9546,23 @@ html body #gm-root.gm-root .gm-chat-btn {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45) !important;
   transition: border-color 0.14s, background 0.14s, color 0.14s !important;
 }
+html body #gm-root.gm-root .gm-inv-btn.hidden { display: none !important; }
+html body #gm-root.gm-root .gm-inv-dot {
+  position: absolute !important;
+  top: -4px !important;
+  right: -4px !important;
+  width: 10px !important;
+  height: 10px !important;
+  border-radius: 50% !important;
+  background: #38bdf8 !important;
+  border: 2px solid #14161c !important;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65) !important;
+}
+html body #gm-root.gm-root .gm-inv-dot.is-on {
+  background: #facc15 !important;
+  box-shadow: 0 0 8px rgba(250, 204, 21, 0.65) !important;
+}
+html body #gm-root.gm-root .gm-inv-dot.hidden { display: none !important; }
 html body #gm-root.gm-root .gm-chat-btn.gm-disabled,
 html body #gm-root.gm-root .gm-chat-btn:disabled {
   opacity: 0.42 !important;
@@ -9572,7 +9591,9 @@ html body #gm-root.gm-root .gm-hamburger span {
 html body #gm-root.gm-root .gm-hamburger:hover,
 html body #gm-root.gm-root .gm-hamburger.active,
 html body #gm-root.gm-root .gm-chat-btn:hover:not(:disabled),
-html body #gm-root.gm-root .gm-chat-btn.active {
+html body #gm-root.gm-root .gm-chat-btn.active,
+html body #gm-root.gm-root .gm-inv-btn:hover,
+html body #gm-root.gm-root .gm-inv-btn.active {
   border-color: #60a5fa !important;
   background: #1d2029 !important;
   color: #ffffff !important;
@@ -11775,4 +11796,163 @@ html body #gm-ach-toast-layer .gm-ach-toast-title {
   font-size: 11px;
   color: #c4b5fd;
 }
+
+/* ===== Mobile Touch Inventory Panel (topbar button next to Chat) ===== */
+html body #gm-root.gm-root .gm-panel.gm-panel-inv {
+  width: min(296px, calc(100vw - max(24px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px) + 16px))) !important;
+  max-width: calc(100vw - max(24px, env(safe-area-inset-left, 0px) + env(safe-area-inset-right, 0px) + 16px)) !important;
+  max-height: calc(100dvh - max(90px, env(safe-area-inset-top, 0px) + env(safe-area-inset-bottom, 0px) + 74px)) !important;
+}
+html body #gm-root.gm-root .gm-panel.gm-panel-inv .gm-titlebar {
+  flex-shrink: 0 !important;
+  padding: 6px 8px 6px 12px !important;
+}
+html body #gm-root.gm-root .gm-panel.gm-panel-inv .gm-close.gm-inv-close {
+  width: 28px !important;
+  height: 28px !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  border-radius: 5px !important;
+  font-size: 15px !important;
+}
+html body #gm-root.gm-root .gm-panel.gm-panel-inv .gm-close.gm-inv-close:active {
+  background: rgba(255, 255, 255, 0.1) !important;
+}
+html body #gm-root.gm-root .gm-body.gm-inv-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  padding: 9px 10px !important;
+  gap: 6px !important;
+}
+html body #gm-root.gm-root .gm-inv-list {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 6px !important;
+}
+html body #gm-root.gm-root .gm-inv-row {
+  display: flex !important;
+  align-items: center !important;
+  gap: 9px !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 7px 9px !important;
+  border-radius: 6px !important;
+  border: 1.5px solid #2e3547 !important;
+  background: #1a1e28 !important;
+  color: #e2e8f0 !important;
+  text-align: left !important;
+  cursor: pointer !important;
+  box-shadow: none !important;
+  transition: border-color 0.12s, background 0.12s !important;
+}
+html body #gm-root.gm-root .gm-inv-row:hover {
+  border-color: #60a5fa !important;
+  background: #212736 !important;
+}
+html body #gm-root.gm-root .gm-inv-row.is-equipped {
+  border-color: #38bdf8 !important;
+  background: rgba(56, 189, 248, 0.14) !important;
+}
+html body #gm-root.gm-root .gm-inv-icon {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 6px !important;
+  border: 1px solid #2e3547 !important;
+  background: #11141c !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex-shrink: 0 !important;
+  font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  color: #94a3b8 !important;
+}
+html body #gm-root.gm-root .gm-inv-row.is-equipped .gm-inv-icon {
+  border-color: rgba(56, 189, 248, 0.55) !important;
+}
+html body #gm-root.gm-root .gm-inv-info {
+  display: flex !important;
+  flex-direction: column !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  gap: 2px !important;
+}
+html body #gm-root.gm-root .gm-inv-name {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+  color: #f8fafc !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+html body #gm-root.gm-root .gm-inv-sub {
+  font-size: 10.5px !important;
+  color: #94a3b8 !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: nowrap !important;
+}
+html body #gm-root.gm-root .gm-inv-row.is-equipped .gm-inv-sub {
+  color: #7dd3fc !important;
+}
+html body #gm-root.gm-root .gm-inv-pill {
+  flex-shrink: 0 !important;
+  padding: 4px 8px !important;
+  border-radius: 5px !important;
+  border: 1px solid #3b4661 !important;
+  background: #141822 !important;
+  color: #cbd5e1 !important;
+  font-size: 10.5px !important;
+  font-weight: 600 !important;
+}
+html body #gm-root.gm-root .gm-inv-pill.is-equipped {
+  border-color: #38bdf8 !important;
+  background: rgba(56, 189, 248, 0.22) !important;
+  color: #e0f2fe !important;
+}
+html body #gm-root.gm-root .gm-inv-empty {
+  padding: 16px 8px !important;
+  text-align: center !important;
+  font-size: 12px !important;
+  color: #8b95a7 !important;
+}
+html body #gm-root.gm-root .gm-inv-footer {
+  flex-shrink: 0 !important;
+  display: flex !important;
+  gap: 6px !important;
+  padding: 8px 10px 9px !important;
+  background: #181b24 !important;
+  border-top: 1px solid #2b3242 !important;
+}
+html body #gm-root.gm-root .gm-inv-fbtn {
+  flex: 1 1 0 !important;
+  min-width: 0 !important;
+  padding: 7px 10px !important;
+  border-radius: 5px !important;
+  border: 1px solid #3a3f4f !important;
+  background: #212634 !important;
+  color: #e2e8f0 !important;
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  cursor: pointer !important;
+  box-shadow: none !important;
+}
+html body #gm-root.gm-root .gm-inv-fbtn:hover {
+  border-color: #60a5fa !important;
+  background: #293042 !important;
+  color: #ffffff !important;
+}
+html body #gm-root.gm-root .gm-inv-fbtn.is-unequip {
+  border-color: rgba(248, 113, 113, 0.55) !important;
+  background: rgba(239, 68, 68, 0.14) !important;
+  color: #fecaca !important;
+}
+html body #gm-root.gm-root .gm-inv-fbtn.is-unequip:hover {
+  background: rgba(239, 68, 68, 0.25) !important;
+  color: #ffffff !important;
+}
+
 

@@ -781,7 +781,9 @@ transition: {
   },
 
   onTouchStart(e) {
+    const wasTouch = !!this._touchActivated;
     this._touchActivated = true;
+    if (!wasTouch && typeof GameMenu !== 'undefined') GameMenu.syncInventoryButton?.();
     if (this.mode !== 'play') return;
     if (!e.touches || !e.touches.length) return;
     e.preventDefault();
@@ -1089,10 +1091,13 @@ transition: {
     const eqItem = this.equippedItem ? this.equippedItem() : null;
     const hasFlashlight = !!(eqItem && eqItem.def?.kind === 'flashlight');
     const flashlightOn = hasFlashlight && !!eqItem.it?.on;
+    const invCount = typeof ScriptEngine !== 'undefined' && Array.isArray(ScriptEngine.inventory) ? ScriptEngine.inventory.length : 0;
+    const activeSlot = typeof ScriptEngine !== 'undefined' ? ScriptEngine.activeSlotIdx : -1;
 
-    const sig = `${isSide ? 1 : 0}|${onLadder ? 1 : 0}|${hasPrompt ? 1 : 0}|${actionLabel}|${hasFlashlight ? 1 : 0}|${flashlightOn ? 1 : 0}`;
+    const sig = `${isSide ? 1 : 0}|${onLadder ? 1 : 0}|${hasPrompt ? 1 : 0}|${actionLabel}|${hasFlashlight ? 1 : 0}|${flashlightOn ? 1 : 0}|${invCount}|${activeSlot}`;
     if (sig === this._touchStateSig && !root.classList.contains('hidden')) return;
     this._touchStateSig = sig;
+    if (typeof GameMenu !== 'undefined') GameMenu.syncInventoryButton?.();
 
     root.classList.remove('hidden');
     root.querySelector('#mgc-joystick')?.classList.toggle('hidden', isSide || onLadder);

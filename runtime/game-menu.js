@@ -319,6 +319,13 @@
             </svg>
             <span class="gm-chat-dot hidden" data-gm-chat-badge></span>
           </button>
+          <button type="button" class="gm-inv-btn hidden" data-gm="inventory" aria-label="Инвентарь" title="Инвентарь">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 7h12l1 13H5L6 7z"></path>
+              <path d="M9 7V5a3 3 0 0 1 6 0v2"></path>
+            </svg>
+            <span class="gm-inv-dot hidden" data-gm-inv-dot></span>
+          </button>
         </div>
         <div class="gm-dropdown hidden" role="menu">
           <button type="button" class="gm-menu-item" data-gm="skins">
@@ -368,6 +375,26 @@
         Coop.toggleChat(!Coop._chatOpen);
         this.syncChatButton();
       };
+      const invBtn = root.querySelector('[data-gm="inventory"]');
+      if (invBtn) {
+        invBtn.onclick = () => {
+          if (this._activePanel === 'inventory') this.closeAll();
+          else this.openPanel('inventory');
+        };
+      }
+      if (!this._outsideClickBound) {
+        this._outsideClickBound = true;
+        document.addEventListener('pointerdown', (e) => {
+          if (this._activePanel !== 'inventory') return;
+          if (this._root && this._root.contains(e.target)) return;
+          this.closeAll();
+        }, true);
+        const onViewportResize = () => {
+          if (this._activePanel === 'inventory') this._fitPanelToViewport();
+        };
+        window.addEventListener('resize', onViewportResize);
+        if (window.visualViewport) window.visualViewport.addEventListener('resize', onViewportResize);
+      }
       const exitConfirm = root.querySelector('.gm-exit-confirm');
       root.querySelector('[data-gm="exit-menu"]').onclick = () => {
         this._menuOpen = false;
@@ -391,6 +418,7 @@
       this._ensureToastLayer();
       this.syncSplitSide();
       this.syncChatButton();
+      this.syncInventoryButton();
       return root;
     },
 
@@ -455,6 +483,34 @@
         btn.classList.remove('active');
         btn.title = 'Чат (только в мультиплеере)';
         if (badge) badge.classList.add('hidden');
+      }
+    },
+
+    _getInventorySig() {
+      if (typeof ScriptEngine === 'undefined' || !Array.isArray(ScriptEngine.inventory)) return '-1|';
+      return `${ScriptEngine.activeSlotIdx}|` + ScriptEngine.inventory.map(it => `${it?.itemId || ''}:${it?.id || ''}:${it?.on ? 1 : 0}`).join(',');
+    },
+
+    syncInventoryButton() {
+      if (!this._root) return;
+      const btn = this._root.querySelector('[data-gm="inventory"]');
+      if (!btn) return;
+      const isTouch = this._isTouchScreen();
+      btn.classList.toggle('hidden', !isTouch);
+      btn.classList.toggle('active', this._activePanel === 'inventory');
+      const dot = btn.querySelector('[data-gm-inv-dot]');
+      if (dot) {
+        const inv = (typeof ScriptEngine !== 'undefined' && Array.isArray(ScriptEngine.inventory)) ? ScriptEngine.inventory : [];
+        const activeIdx = (typeof ScriptEngine !== 'undefined') ? ScriptEngine.activeSlotIdx : -1;
+        const eq = (activeIdx >= 0 && activeIdx < inv.length) ? inv[activeIdx] : null;
+        dot.classList.toggle('hidden', !eq);
+        dot.classList.toggle('is-on', !!(eq && eq.on));
+      }
+      if (this._activePanel === 'inventory') {
+        const sig = this._getInventorySig();
+        if (sig !== this._lastInvPanelSig) {
+          this._renderInventoryPanel();
+        }
       }
     },
 
@@ -614,6 +670,7 @@
       this.closeAll();
       this.syncSplitSide();
       this.syncChatButton();
+      this.syncInventoryButton();
       this._applyLiveAudioVolumes();
     },
 
@@ -641,6 +698,7 @@
         this.closeAll();
       } else {
         this.syncChatButton();
+        this.syncInventoryButton();
         this._menuOpen = true;
         this._dropdown.classList.remove('hidden');
         this._root.querySelector('.gm-hamburger')?.classList.add('active');
@@ -652,13 +710,21 @@
       if (this._activePanel) {
         this._activePanel = null;
         this._panel.classList.add('hidden');
+        this._panel.classList.remove('gm-panel-ach', 'gm-panel-inv');
+        this._panel.style.maxWidth = '';
+        this._panel.style.maxHeight = '';
         this.syncChatButton();
+        this.syncInventoryButton();
         this._menuOpen = true;
         this._dropdown.classList.remove('hidden');
+        this._root.querySelector('.gm-hamburger')?.classList.add('active');
         return;
       }
       this._menuOpen = !this._menuOpen;
-      if (this._menuOpen) this.syncChatButton();
+      if (this._menuOpen) {
+        this.syncChatButton();
+        this.syncInventoryButton();
+      }
       this._dropdown.classList.toggle('hidden', !this._menuOpen);
       this._root.querySelector('.gm-hamburger')?.classList.toggle('active', this._menuOpen);
     },
@@ -667,9 +733,15 @@
       this._menuOpen = false;
       this._activePanel = null;
       if (this._dropdown) this._dropdown.classList.add('hidden');
-      if (this._panel) this._panel.classList.add('hidden');
+      if (this._panel) {
+        this._panel.classList.add('hidden');
+        this._panel.classList.remove('gm-panel-ach', 'gm-panel-inv');
+        this._panel.style.maxWidth = '';
+        this._panel.style.maxHeight = '';
+      }
       if (this._exitConfirm) this._exitConfirm.classList.add('hidden');
       this._root?.querySelector('.gm-hamburger')?.classList.remove('active');
+      this._root?.querySelector('[data-gm="inventory"]')?.classList.remove('active');
       if (this._lobbyTempShow && typeof Viewport !== 'undefined' && Viewport.mode !== 'play') {
         this._lobbyTempShow = false;
         this._root?.classList.remove('gm-lobby-panel');
@@ -695,11 +767,169 @@
       this._dropdown.classList.add('hidden');
       this._exitConfirm?.classList.add('hidden');
       this._activePanel = kind;
+      this._panel.classList.remove('gm-panel-ach', 'gm-panel-inv');
+      this._panel.style.maxWidth = '';
+      this._panel.style.maxHeight = '';
       this._panel.classList.remove('hidden');
-      this._root.querySelector('.gm-hamburger')?.classList.add('active');
+      this._root.querySelector('.gm-hamburger')?.classList.toggle('active', kind !== 'inventory');
+      this.syncInventoryButton();
       if (kind === 'skins') this._renderSkinsPanel();
       else if (kind === 'settings') this._renderSettingsPanel();
       else if (kind === 'achievements') this._renderAchievementsPanel();
+      else if (kind === 'inventory') this._renderInventoryPanel();
+    },
+
+    _fitPanelToViewport() {
+      if (!this._panel || this._activePanel !== 'inventory') return;
+      const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+      const vw = Math.max(200, Math.round(vv ? vv.width : (window.innerWidth || 360)));
+      const vh = Math.max(200, Math.round(vv ? vv.height : (window.innerHeight || 640)));
+      const rootRect = this._root?.getBoundingClientRect?.();
+      const topbarRect = this._topbar?.getBoundingClientRect?.();
+      const leftEdge = Math.max(8, Math.round(rootRect?.left ?? 12));
+      const topStart = Math.max(48, Math.round((topbarRect && topbarRect.bottom > 0) ? topbarRect.bottom + 8 : ((rootRect?.top ?? 12) + 42)));
+      const isSplit = typeof Coop !== 'undefined' && (Coop.isSplitScreen ? Coop.isSplitScreen() : Coop.active);
+      const maxW = isSplit ? Math.max(160, Math.floor(vw * 0.5 - 24)) : Math.max(180, vw - leftEdge - 10);
+      const maxH = Math.max(140, vh - topStart - 10);
+      this._panel.style.maxWidth = `${maxW}px`;
+      this._panel.style.maxHeight = `${maxH}px`;
+    },
+
+    _renderInventoryPanel() {
+      const panel = this._panel;
+      if (!panel) return;
+      panel.classList.remove('gm-panel-ach');
+      panel.classList.add('gm-panel-inv');
+      this._lastInvPanelSig = this._getInventorySig();
+
+      const items = (typeof ScriptEngine !== 'undefined' && Array.isArray(ScriptEngine.inventory)) ? ScriptEngine.inventory : [];
+      const activeIdx = (typeof ScriptEngine !== 'undefined') ? ScriptEngine.activeSlotIdx : -1;
+      const hasEquipped = activeIdx >= 0 && activeIdx < items.length && !!items[activeIdx];
+
+      panel.innerHTML = '';
+
+      const titlebar = document.createElement('div');
+      titlebar.className = 'gm-titlebar';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = 'ИНВЕНТАРЬ';
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'gm-close gm-inv-close';
+      closeBtn.setAttribute('aria-label', 'Закрыть');
+      closeBtn.title = 'Закрыть';
+      closeBtn.textContent = '✕';
+      closeBtn.onclick = () => this.closeAll();
+      titlebar.append(titleSpan, closeBtn);
+
+      const body = document.createElement('div');
+      body.className = 'gm-body gm-inv-body';
+
+      const applyEquipToggle = (targetIdx) => {
+        if (typeof ScriptEngine === 'undefined') return;
+        const nextIdx = (ScriptEngine.activeSlotIdx === targetIdx) ? -1 : targetIdx;
+        ScriptEngine.activeSlotIdx = nextIdx;
+        if (typeof Coop !== 'undefined' && Coop.active && typeof Coop.syncFromEngine === 'function') {
+          Coop.syncFromEngine();
+        }
+        if (typeof Viewport !== 'undefined') {
+          Viewport.syncTouchControls?.();
+          if (Viewport.mode === 'play' && Viewport.render) Viewport.render();
+        }
+        this.syncInventoryButton();
+        if (this._activePanel === 'inventory') {
+          this._renderInventoryPanel();
+        }
+      };
+
+      if (!items.length) {
+        const empty = document.createElement('div');
+        empty.className = 'gm-inv-empty';
+        empty.textContent = 'Инвентарь пуст';
+        body.appendChild(empty);
+      } else {
+        const list = document.createElement('div');
+        list.className = 'gm-inv-list';
+        items.forEach((item, idx) => {
+          const isEq = idx === activeIdx;
+          const idef = (item?.itemId && typeof Level !== 'undefined') ? Level.data?.items?.[item.itemId] : null;
+          const labelText = (idef && typeof ItemDefs !== 'undefined' && ItemDefs.label)
+            ? (ItemDefs.label(idef) || item.name || item.id || `Предмет ${idx + 1}`)
+            : (item.displayName || item.name || item.id || `Предмет ${idx + 1}`);
+
+          const row = document.createElement('button');
+          row.type = 'button';
+          row.className = 'gm-inv-row' + (isEq ? ' is-equipped' : '');
+
+          const iconWrap = document.createElement('span');
+          iconWrap.className = 'gm-inv-icon';
+          if (idef && (idef.iconImageId || idef.imageId) && typeof ItemRender !== 'undefined' && ItemRender.drawIcon) {
+            const cv = document.createElement('canvas');
+            cv.width = 32;
+            cv.height = 32;
+            const cx = cv.getContext('2d');
+            if (cx) {
+              cx.save();
+              cx.translate(16, 16);
+              ItemRender.drawIcon(cx, idef, 24);
+              cx.restore();
+            }
+            iconWrap.appendChild(cv);
+          } else {
+            iconWrap.textContent = String(idx + 1);
+          }
+
+          const info = document.createElement('span');
+          info.className = 'gm-inv-info';
+          const nameEl = document.createElement('span');
+          nameEl.className = 'gm-inv-name';
+          nameEl.textContent = labelText;
+          const subEl = document.createElement('span');
+          subEl.className = 'gm-inv-sub';
+          if (isEq) {
+            if (idef?.kind === 'flashlight') {
+              const bat = idef?.battery?.enabled ? ` · ${Math.round((item.charge ?? 1) * 100)}%` : '';
+              subEl.textContent = `В руках · ${item.on ? 'включён' : 'выключен'}${bat}`;
+            } else {
+              subEl.textContent = 'В руках';
+            }
+          } else {
+            subEl.textContent = `Слот ${idx + 1}`;
+          }
+          info.append(nameEl, subEl);
+
+          const actionPill = document.createElement('span');
+          actionPill.className = 'gm-inv-pill' + (isEq ? ' is-equipped' : '');
+          actionPill.textContent = isEq ? 'Убрать' : 'В руки';
+
+          row.append(iconWrap, info, actionPill);
+          row.onclick = () => applyEquipToggle(idx);
+          list.appendChild(row);
+        });
+        body.appendChild(list);
+      }
+
+      const footer = document.createElement('div');
+      footer.className = 'gm-inv-footer';
+      if (hasEquipped) {
+        const unequipBtn = document.createElement('button');
+        unequipBtn.type = 'button';
+        unequipBtn.className = 'gm-inv-fbtn is-unequip';
+        unequipBtn.textContent = 'Убрать из рук';
+        unequipBtn.onclick = () => applyEquipToggle(activeIdx);
+        footer.appendChild(unequipBtn);
+      }
+      const closeFootBtn = document.createElement('button');
+      closeFootBtn.type = 'button';
+      closeFootBtn.className = 'gm-inv-fbtn';
+      closeFootBtn.textContent = 'Закрыть';
+      closeFootBtn.onclick = () => this.closeAll();
+      footer.appendChild(closeFootBtn);
+
+      panel.append(titlebar, body, footer);
+      this._fitPanelToViewport();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => this._fitPanelToViewport());
+      }
     },
 
     _isTouchScreen() {
