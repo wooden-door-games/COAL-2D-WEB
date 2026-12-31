@@ -192,11 +192,16 @@ const FX = {
       this.invalidateLight(obj.id, immediate);
       return;
     }
+    const isPlayMode = typeof Viewport !== 'undefined' && Viewport.mode === 'play';
     if (obj.type === 'build') {
       if (!this._dynamicOccIds.has(obj.id)) {
-        this._staticSegs = null;
-        this._staticSegGrid = null;
-        this._staticSegsVer++;
+        if (isPlayMode && obj.id) {
+          this.onObjectDynamic(obj);
+        } else {
+          this._staticSegs = null;
+          this._staticSegGrid = null;
+          this._staticSegsVer++;
+        }
       }
       const pad = Math.hypot(obj.w || 0, obj.h || 0) * 0.5 + 32;
       if (oldX !== undefined && oldY !== undefined) this.invalidateLightsNear(oldX, oldY, pad, immediate);
@@ -205,9 +210,13 @@ const FX = {
     }
     if ((obj.type === 'sprite' || obj.type === 'image' || obj.type === 'sofa' || obj.type === 'fragilePlank') && (obj.blockLight || obj.blockLighting) && !obj.ignoreLighting) {
       if (!this._dynamicOccIds.has(obj.id)) {
-        this._staticSegs = null;
-        this._staticSegGrid = null;
-        this._staticSegsVer++;
+        if (isPlayMode && obj.id) {
+          this.onObjectDynamic(obj);
+        } else {
+          this._staticSegs = null;
+          this._staticSegGrid = null;
+          this._staticSegsVer++;
+        }
       }
       const pad = Math.hypot(obj.w || 0, obj.h || 0) * 0.5 + 24;
       if (oldX !== undefined && oldY !== undefined) this.invalidateLightsNear(oldX, oldY, pad, immediate);
@@ -1297,20 +1306,41 @@ const FX = {
     const b = this.bloomCanvas;
     if (b.width !== w || b.height !== h) { b.width = w; b.height = h; }
 
+    // Stage 1: fast unfiltered hardware downscale from full-res main canvas
     const bc = this.bloomCtx;
     bc.setTransform(1, 0, 0, 1, 0, 0);
     bc.globalCompositeOperation = 'copy';
     bc.imageSmoothingEnabled = true;
-    bc.filter = 'brightness(0.92) contrast(1.65) blur(1.5px)';
-    bc.drawImage(cv, 0, 0, w, h);
     bc.filter = 'none';
+    bc.drawImage(cv, 0, 0, w, h);
+
+    // Stage 2: run brightness/contrast/blur only on the tiny 1/8-res buffer
+    let drawSrc = b;
+    if ('filter' in bc) {
+      if (!this.bloomBlurCanvas) {
+        this.bloomBlurCanvas = document.createElement('canvas');
+        this.bloomBlurCtx = this.bloomBlurCanvas.getContext('2d', { alpha: false });
+      }
+      const bb = this.bloomBlurCanvas;
+      if (bb.width !== w || bb.height !== h) { bb.width = w; bb.height = h; }
+      const bbc = this.bloomBlurCtx;
+      if (bbc) {
+        bbc.setTransform(1, 0, 0, 1, 0, 0);
+        bbc.globalCompositeOperation = 'copy';
+        bbc.imageSmoothingEnabled = true;
+        bbc.filter = 'brightness(0.92) contrast(1.65) blur(1.5px)';
+        bbc.drawImage(b, 0, 0, w, h);
+        bbc.filter = 'none';
+        drawSrc = bb;
+      }
+    }
 
     c.save();
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.imageSmoothingEnabled = true;
     c.globalCompositeOperation = 'screen';
     c.globalAlpha = Math.min(1, amount * 1.15);
-    c.drawImage(b, 0, 0, cv.width, cv.height);
+    c.drawImage(drawSrc, 0, 0, cv.width, cv.height);
     c.restore();
   },
 
@@ -1377,7 +1407,12 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
 
   FX.ensureBaked();
 
-  const darkness = Math.max(0, Math.min(0.98, 0.98 - v.ambient * 0.98));
+  const gammaPct = (this.mode === 'play' && typeof GameMenu !== 'undefined' && typeof GameMenu.getGamma === 'function')
+    ? GameMenu.getGamma()
+    : 100;
+  const gammaBoost = Math.max(0, (gammaPct - 100) / 100);
+  const effAmbient = Math.min(1, (Number(v.ambient) || 0) + gammaBoost * 0.45);
+  const darkness = Math.max(0, Math.min(0.98, 0.98 - effAmbient * 0.98));
 
   // Собираем только видимые лампы в пул (0 аллокаций объектов на кадр)
   const lights = this.scene().lights;

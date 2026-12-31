@@ -3247,7 +3247,7 @@
           this.popups.push({ x: px, y: py - 10, text: `MEMORY FREED -${pct}%`, life: 1.2, color: '#fde047' });
           if (typeof ScriptEngine !== 'undefined' && typeof ScriptEngine.notifyRetroPizzaCollected === 'function') {
             try {
-              ScriptEngine.notifyRetroPizzaCollected(this._ownerPlayerId || null, this.lvl?.id || null, (this._playIndex || 0) + 1, this.lvl?.name || '');
+              ScriptEngine.notifyRetroPizzaCollected(this._ownerPlayerId || null, this.lvl?.id || null, this._activeStageIndex || ((this._playIndex || 0) + 1), this.lvl?.name || '');
             } catch (_) {}
           }
         }
@@ -3261,7 +3261,7 @@
         SFX.win();
         if (typeof ScriptEngine !== 'undefined' && typeof ScriptEngine.notifyRetroLevelComplete === 'function') {
           try {
-            ScriptEngine.notifyRetroLevelComplete(this._ownerPlayerId || null, this.lvl?.id || null, (this._playIndex || 0) + 1, this.lvl?.name || '');
+            ScriptEngine.notifyRetroLevelComplete(this._ownerPlayerId || null, this.lvl?.id || null, this._activeStageIndex || ((this._playIndex || 0) + 1), this.lvl?.name || '');
           } catch (_) {}
         }
         this._finishRun(true);

@@ -864,8 +864,11 @@ const ScriptEngine = {
       if (!replaced) break;
     }
 
-    // 3. Оператор длины #expr -> __luaLen(expr)
-    work = work.replace(/#(\((?:[^()]+|\([^()]*\))*\)|[A-Za-z_]\w*(?:\s*[.:]\s*[A-Za-z_]\w*|\s*\([^()\n]*\)|\s*\[[^\]\n]*\])*)/g, '__luaLen($1)');
+    // 3. Оператор длины #expr -> __luaLen(expr) (с сохранением пробела после ключевых слов вроде if#a)
+    work = work.replace(/#(\((?:[^()]+|\([^()]*\))*\)|[A-Za-z_]\w*(?:\s*[.:]\s*[A-Za-z_]\w*|\s*\([^()\n]*\)|\s*\[[^\]\n]*\])*)/g, (m, expr, offset, full) => {
+      const needSp = offset > 0 && /[A-Za-z0-9_]/.test(full[offset - 1]);
+      return `${needSp ? ' ' : ''}__luaLen(${expr})`;
+    });
 
     // 4. Вызовы методов obj:method(...) -> obj.method(...)
     for (let guard = 0; guard < 16; guard++) {
@@ -876,9 +879,9 @@ const ScriptEngine = {
 
     // 5. Циклы for (ipairs / pairs / числовой с запятыми)
     let loopCounter = 0;
-    work = work.replace(/\bfor\s+([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s+in\s+ipairs\s*\(([^\n]+?)\)\s+do\b/g, 'for (const [$1, $2] of __ipairs($3)) {');
-    work = work.replace(/\bfor\s+([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s+in\s+pairs\s*\(([^\n]+?)\)\s+do\b/g, 'for (const [$1, $2] of __pairs($3)) {');
-    work = work.replace(/\bfor\s+([A-Za-z_]\w*)\s*=\s*([^\n]+?)\s+do\b/g, (full, v, rhs) => {
+    work = work.replace(/\bfor\s+([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s+in\s+ipairs\s*\(([^\n]+?)\)\s*do\b/g, 'for (const [$1, $2] of __ipairs($3)) {');
+    work = work.replace(/\bfor\s+([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s+in\s+pairs\s*\(([^\n]+?)\)\s*do\b/g, 'for (const [$1, $2] of __pairs($3)) {');
+    work = work.replace(/\bfor\s+([A-Za-z_]\w*)\s*=\s*([^\n]+?[^A-Za-z0-9_.:\n])\s*do\b/g, (full, v, rhs) => {
       const parts = this._splitTopLevelCommas(rhs);
       if (parts.length < 2) return full;
       const startExpr = parts[0].trim();
@@ -897,18 +900,18 @@ const ScriptEngine = {
       return (prev === '.' || prev === ':') ? m : fn(m);
     };
     const rules = [
-      [/\bwhile(?=\s|\()([^\n]*?[^A-Za-z0-9_.:\n])do\b/g, (m, cond, offset, full) => {
+      [/\bwhile(?=\s|\(|#)([^\n]*?[^A-Za-z0-9_.:\n])do\b/g, (m, cond, offset, full) => {
         const prev = offset > 0 ? full[offset - 1] : '';
         return (prev === '.' || prev === ':') ? m : `while (${cond.trim()}) {`;
       }],
       [/\brepeat\b/g, noDot(() => 'do {')],
-      [/\buntil\s+([^\n]+)/g, '} while (!($1));'],
+      [/\buntil(?=\s|\(|#)\s*([^\n]+)/g, '} while (!($1));'],
       [/\belse\b(?![ \t]+if\b)/g, noDot(() => '} else {')],
-      [/\belseif(?=\s|\()([^\n]*?[^A-Za-z0-9_.:\n])then\b/g, (m, cond, offset, full) => {
+      [/\belseif(?=\s|\(|#)([^\n]*?[^A-Za-z0-9_.:\n])then\b/g, (m, cond, offset, full) => {
         const prev = offset > 0 ? full[offset - 1] : '';
         return (prev === '.' || prev === ':') ? m : `} else if (${cond.trim()}) {`;
       }],
-      [/\bif(?=\s|\()([^\n]*?[^A-Za-z0-9_.:\n])then\b/g, (m, cond, offset, full) => {
+      [/\bif(?=\s|\(|#)([^\n]*?[^A-Za-z0-9_.:\n])then\b/g, (m, cond, offset, full) => {
         const prev = offset > 0 ? full[offset - 1] : '';
         return (prev === '.' || prev === ':') ? m : `if (${cond.trim()}) {`;
       }],
@@ -934,7 +937,7 @@ const ScriptEngine = {
       [/~=/g, '!='],
       [/\band\b/g, noDot(() => '&&')],
       [/\bor\b/g, noDot(() => '||')],
-      [/\bnot(?=\s|\()/g, noDot(() => '!')],
+      [/\bnot(?=\s|\(|#)/g, noDot(() => '!')],
       [/\bnil\b/g, noDot(() => 'null')],
       [/(^|[^.])\.\.(?!\.)/g, '$1 +'],
       [/\bprint\s*\(/g, noDot(() => '_print(')],

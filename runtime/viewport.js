@@ -884,6 +884,13 @@ transition: {
         </div>
       </div>
       <div class="mgc-right">
+        <button type="button" class="mgc-btn mgc-flashlight hidden" id="mgc-btn-flashlight" aria-label="Фонарик">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M18 6c0 2-2 2-2 4v10a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V10c0-2-2-2-2-4V2h12z"></path>
+            <line x1="6" y1="6" x2="18" y2="6"></line>
+            <line x1="12" y1="12" x2="12" y2="12"></line>
+          </svg>
+        </button>
         <button type="button" class="mgc-btn mgc-action hidden" id="mgc-btn-action" aria-label="Действие">E</button>
         <button type="button" class="mgc-btn mgc-jump hidden" id="mgc-btn-jump" aria-label="Прыжок">▲</button>
       </div>
@@ -974,6 +981,27 @@ transition: {
       actionBtn.addEventListener('lostpointercapture', releaseAction);
     }
 
+    // Flashlight toggle button for touch devices
+    const flashBtn = root.querySelector('#mgc-btn-flashlight');
+    if (flashBtn) {
+      flashBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this._touchActivated = true;
+        if (typeof this.toggleFlashlight === 'function') {
+          this.toggleFlashlight();
+        }
+        const eq = this.equippedItem?.();
+        const isOn = !!(eq && eq.def?.kind === 'flashlight' && eq.it?.on);
+        flashBtn.classList.toggle('is-on', isOn);
+        flashBtn.classList.add('is-pressed');
+      });
+      const releaseFlash = () => flashBtn.classList.remove('is-pressed');
+      flashBtn.addEventListener('pointerup', releaseFlash);
+      flashBtn.addEventListener('pointercancel', releaseFlash);
+      flashBtn.addEventListener('lostpointercapture', releaseFlash);
+    }
+
     // Virtual joystick for top-down levels
     const joy = root.querySelector('#mgc-joystick');
     const knob = root.querySelector('#mgc-joy-knob');
@@ -1058,7 +1086,11 @@ transition: {
     else if (p?.sofaId) actionLabel = 'Встать';
     else if (p?.sofaPromptInfo) actionLabel = (p.sofaPromptInfo.actionText || 'Сесть').slice(0, 12);
 
-    const sig = `${isSide ? 1 : 0}|${onLadder ? 1 : 0}|${hasPrompt ? 1 : 0}|${actionLabel}`;
+    const eqItem = this.equippedItem ? this.equippedItem() : null;
+    const hasFlashlight = !!(eqItem && eqItem.def?.kind === 'flashlight');
+    const flashlightOn = hasFlashlight && !!eqItem.it?.on;
+
+    const sig = `${isSide ? 1 : 0}|${onLadder ? 1 : 0}|${hasPrompt ? 1 : 0}|${actionLabel}|${hasFlashlight ? 1 : 0}|${flashlightOn ? 1 : 0}`;
     if (sig === this._touchStateSig && !root.classList.contains('hidden')) return;
     this._touchStateSig = sig;
 
@@ -1067,6 +1099,11 @@ transition: {
     root.querySelector('#mgc-side-move')?.classList.toggle('hidden', !isSide || onLadder);
     root.querySelector('#mgc-ladder-move')?.classList.toggle('hidden', !onLadder);
     root.querySelector('#mgc-btn-jump')?.classList.toggle('hidden', !isSide || onLadder);
+    const flashBtn = root.querySelector('#mgc-btn-flashlight');
+    if (flashBtn) {
+      flashBtn.classList.toggle('hidden', !hasFlashlight);
+      flashBtn.classList.toggle('is-on', flashlightOn);
+    }
     const actBtn = root.querySelector('#mgc-btn-action');
     if (actBtn) {
       actBtn.classList.toggle('hidden', !hasPrompt);
@@ -6521,7 +6558,7 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
   },
 
   _computeChunkSig(items, fx, playing, v) {
-    let sig = fx ? `${FX._lightsVer || 0}|${v.shadows}|${v.shadowDist}|${v.shadowBlur}|` : 'U|';
+    let sig = fx ? `${FX._lightPosVer || 0}|${v.shadows}|${v.shadowDist}|${v.shadowBlur}|` : 'U|';
     sig += playing ? 'P|' : 'E|';
     for (let i = 0; i < items.length; i++) {
       const o = items[i].o;
@@ -10644,7 +10681,12 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
       c.fillRect(0, 0, this.cv.width, this.cv.height);
       c.restore();
     }
-    const filterStr = graded ? `brightness(${v.brightness}%) contrast(${v.contrast}%) saturate(${v.saturation}%)` : 'none';
+    const gammaPct = (this.mode === 'play' && typeof GameMenu !== 'undefined' && typeof GameMenu.getGamma === 'function')
+      ? GameMenu.getGamma()
+      : 100;
+    const gammaBoost = Math.max(0, (gammaPct - 100) / 100);
+    const effBright = Math.round((Number(v.brightness) || 100) * (1 + gammaBoost * 0.42));
+    const filterStr = graded ? `brightness(${effBright}%) contrast(${v.contrast}%) saturate(${v.saturation}%)` : 'none';
     if (this._cachedFilter !== filterStr) {
       this._cachedFilter = filterStr;
       this.cv.style.filter = filterStr;

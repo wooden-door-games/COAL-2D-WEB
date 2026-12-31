@@ -9931,6 +9931,34 @@ html body #gm-root.gm-root .gm-cskin-err {
 html body #gm-root.gm-root .gm-cskin-err:empty {
   display: none !important;
 }
+html body #gm-root.gm-root .gm-gamma-warn {
+  font-size: 10px !important;
+  line-height: 1.38 !important;
+  color: #fbbf24 !important;
+  background: rgba(120, 53, 15, 0.22) !important;
+  border: 1px solid rgba(251, 191, 36, 0.3) !important;
+  border-radius: 4px !important;
+  padding: 5px 7px !important;
+  margin: 2px 0 4px !important;
+}
+html body #gm-root.gm-root .gm-gamma-reset {
+  background: #1d2029 !important;
+  border: 1px solid #3a3f4f !important;
+  border-radius: 4px !important;
+  color: #93c5fd !important;
+  font-size: 9.5px !important;
+  font-weight: 600 !important;
+  padding: 1px 6px !important;
+  cursor: pointer !important;
+  line-height: 1.4 !important;
+}
+html body #gm-root.gm-root .gm-gamma-reset:hover {
+  border-color: #60a5fa !important;
+  color: #ffffff !important;
+}
+html body #gm-root.gm-root .gm-gamma-reset.hidden {
+  display: none !important;
+}
 
 html body #gm-root.gm-root .gm-section {
   font-size: 10px !important;
@@ -11037,6 +11065,20 @@ body.playing #viewport-wrap {
   text-overflow: ellipsis;
   border-color: rgba(250, 204, 21, 0.72);
   background: rgba(23, 27, 38, 0.78);
+}
+.mgc-flashlight {
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  border-color: rgba(148, 163, 184, 0.52);
+  background: rgba(15, 18, 26, 0.72);
+  color: #cbd5e1;
+}
+.mgc-flashlight.is-on {
+  border-color: #facc15;
+  background: rgba(250, 204, 21, 0.24);
+  color: #fef08a;
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.4), 0 6px 18px rgba(0, 0, 0, 0.42);
 }
 
 /* ===== Retro CRT Terminal Touch Controls ===== */

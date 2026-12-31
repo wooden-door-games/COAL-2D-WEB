@@ -13,6 +13,7 @@
     characterVol: 1.0,
     sfxVol: 1.0,
     musicVol: 1.0,
+    gamma: 100,
     controlMode: 'hybrid',
     walkAlgorithm: 'advanced'
   };
@@ -193,10 +194,12 @@
       try {
         loaded = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {};
       } catch (_) {}
+      const rawGamma = Number(loaded.gamma);
       this._prefs = {
         characterVol: clamp01(loaded.characterVol ?? DEFAULT_PREFS.characterVol),
         sfxVol: clamp01(loaded.sfxVol ?? DEFAULT_PREFS.sfxVol),
         musicVol: clamp01(loaded.musicVol ?? DEFAULT_PREFS.musicVol),
+        gamma: Number.isFinite(rawGamma) ? Math.max(100, Math.min(180, Math.round(rawGamma))) : DEFAULT_PREFS.gamma,
         controlMode: (loaded.controlMode === 'keyboard' || loaded.controlMode === 'point-and-click' || loaded.controlMode === 'hybrid')
           ? loaded.controlMode : DEFAULT_PREFS.controlMode,
         walkAlgorithm: (loaded.walkAlgorithm === 'legacy' || loaded.walkAlgorithm === 'advanced')
@@ -209,6 +212,12 @@
       try {
         localStorage.setItem(PREFS_KEY, JSON.stringify(this._loadPrefs()));
       } catch (_) {}
+    },
+
+    getGamma() {
+      const p = this._loadPrefs();
+      const g = Number(p.gamma);
+      return Number.isFinite(g) ? Math.max(100, Math.min(180, g)) : 100;
     },
 
     getVolumes() {
@@ -1177,6 +1186,20 @@
             <input type="range" class="gm-slider" min="0" max="100" step="1" value="${Math.round(prefs.musicVol * 100)}" data-key="musicVol" ${hasMusic ? '' : 'disabled'}>
           </div>
 
+          <div class="gm-section">ИЗОБРАЖЕНИЕ</div>
+
+          <div class="gm-setting-row">
+            <div class="gm-setting-head">
+              <span>Гамма (яркость)</span>
+              <span style="display:inline-flex;align-items:center;gap:6px;">
+                <button type="button" class="gm-gamma-reset ${prefs.gamma > 100 ? '' : 'hidden'}" id="gm-gamma-reset" title="Вернуть 100%">Сброс</button>
+                <b data-val="gamma">${Math.round(prefs.gamma)}%</b>
+              </span>
+            </div>
+            <div class="gm-gamma-warn">Оригинальная яркость (100%) задумана для максимального погружения. Повышайте, только если на вашем экране плохо видно.</div>
+            <input type="range" class="gm-slider" min="100" max="180" step="5" value="${Math.round(prefs.gamma)}" data-key="gamma">
+          </div>
+
           <div class="gm-section">УПРАВЛЕНИЕ</div>
 
           <div class="gm-setting-row">
@@ -1193,10 +1216,24 @@
       `;
       panel.querySelector('.gm-close').onclick = () => this.closeAll();
 
-      // Volume sliders
+      // Volume & gamma sliders
+      const gammaResetBtn = panel.querySelector('#gm-gamma-reset');
       panel.querySelectorAll('.gm-slider').forEach(inp => {
         inp.oninput = () => {
           const key = inp.dataset.key;
+          if (key === 'gamma') {
+            const pct = Math.max(100, Math.min(180, Math.round(Number(inp.value) || 100)));
+            prefs.gamma = pct;
+            const valEl = panel.querySelector('[data-val="gamma"]');
+            if (valEl) valEl.textContent = `${pct}%`;
+            if (gammaResetBtn) gammaResetBtn.classList.toggle('hidden', pct <= 100);
+            this._savePrefs();
+            if (typeof Viewport !== 'undefined') {
+              Viewport._cachedFilter = null;
+              if (Viewport.mode === 'play' && Viewport.render) Viewport.render();
+            }
+            return;
+          }
           const pct = Math.max(0, Math.min(100, Number(inp.value) || 0));
           prefs[key] = pct / 100;
           const valEl = panel.querySelector(`[data-val="${key}"]`);
@@ -1205,6 +1242,21 @@
           this._applyLiveAudioVolumes();
         };
       });
+      if (gammaResetBtn) {
+        gammaResetBtn.onclick = () => {
+          prefs.gamma = 100;
+          const gInp = panel.querySelector('.gm-slider[data-key="gamma"]');
+          if (gInp) gInp.value = '100';
+          const valEl = panel.querySelector('[data-val="gamma"]');
+          if (valEl) valEl.textContent = '100%';
+          gammaResetBtn.classList.add('hidden');
+          this._savePrefs();
+          if (typeof Viewport !== 'undefined') {
+            Viewport._cachedFilter = null;
+            if (Viewport.mode === 'play' && Viewport.render) Viewport.render();
+          }
+        };
+      }
 
       // Control mode (hide "Клавиатура и мышь" selector on touch/mobile screens)
       const ctrlSlot = panel.querySelector('.gm-ctrl-slot');

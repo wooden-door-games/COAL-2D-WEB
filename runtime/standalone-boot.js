@@ -1088,6 +1088,7 @@
 
   async function launchCoopHost(rawNick) {
     unlockMobileAudio();
+    _closeDevPanelForCoop();
     const nick = rawNick || 'Host';
     saveNick(nick);
     showBanner('', false);
@@ -1131,6 +1132,7 @@
 
   async function launchCoopJoin(rawCode, rawNick) {
     unlockMobileAudio();
+    _closeDevPanelForCoop();
     const nick = rawNick || 'Player';
     saveNick(nick);
     showBanner('', false);
@@ -1400,6 +1402,222 @@
     }
   }
 
+  // ---------- Hidden solo developer panel (console command: dev()) ----------
+  let _devPanelEl = null;
+  let _devPanelVisible = false;
+  let _devSpeedMult = 1;
+  let _devLastLvlId = null;
+
+  function _isCoopActive() {
+    return typeof Coop !== 'undefined' && !!(Coop.active || Coop.netMode);
+  }
+
+  function _getBaseWalkSpeed() {
+    return (typeof Level !== 'undefined' && Number(Level.data?.player?.walkSpeed)) || 185;
+  }
+
+  function _applyDevSpeed() {
+    if (_isCoopActive()) return;
+    if (typeof Viewport !== 'undefined' && Viewport.play) {
+      Viewport.play.speed = Math.round(_getBaseWalkSpeed() * _devSpeedMult);
+    }
+    if (_devPanelEl) {
+      const valEl = _devPanelEl.querySelector('#sg-dev-speed-val');
+      const slider = _devPanelEl.querySelector('#sg-dev-speed-slider');
+      if (valEl) valEl.textContent = `${_devSpeedMult.toFixed(_devSpeedMult % 1 === 0 ? 0 : 2).replace(/\.?0+$/, '')}× (${Math.round(_getBaseWalkSpeed() * _devSpeedMult)})`;
+      if (slider) slider.value = String(_devSpeedMult);
+      _devPanelEl.querySelectorAll('.sg-dev-chip').forEach((ch) => {
+        ch.classList.toggle('is-active', Math.abs(Number(ch.dataset.mult) - _devSpeedMult) < 0.01);
+      });
+    }
+  }
+
+  function _renderDevLevels() {
+    if (!_devPanelEl || typeof Level === 'undefined' || !Level.data?.levels) return;
+    const list = _devPanelEl.querySelector('#sg-dev-levels');
+    if (!list) return;
+    list.innerHTML = '';
+    const curId = Level.data.currentLevelId;
+    const entries = Object.values(Level.data.levels).filter(Boolean);
+    entries.forEach((lvl) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sg-dev-lvl' + (lvl.id === curId ? ' is-current' : '');
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = lvl.name || lvl.id;
+      const tagSpan = document.createElement('span');
+      tagSpan.className = 'sg-dev-lvl-tag';
+      tagSpan.textContent = lvl.viewMode === 'side' ? 'SIDE' : 'TOP';
+      btn.append(nameSpan, tagSpan);
+      btn.onclick = () => {
+        btn.blur();
+        if (_isCoopActive()) {
+          _closeDevPanelForCoop();
+          return;
+        }
+        const targetName = lvl.name || lvl.id;
+        if (typeof Viewport !== 'undefined' && Viewport.mode === 'play' && typeof Viewport.startLevelTransition === 'function') {
+          Viewport.startLevelTransition(targetName, false);
+        } else {
+          launchSolo();
+          setTimeout(() => {
+            if (!_isCoopActive() && typeof Viewport !== 'undefined' && typeof Viewport.startLevelTransition === 'function') {
+              Viewport.startLevelTransition(targetName, false);
+            }
+          }, 80);
+        }
+        setTimeout(() => {
+          _applyDevSpeed();
+          _renderDevLevels();
+        }, 180);
+      };
+      list.appendChild(btn);
+    });
+  }
+
+  function _ensureDevPanel() {
+    if (_devPanelEl) return _devPanelEl;
+    const el = document.createElement('div');
+    el.id = 'sg-dev-panel';
+    el.className = 'sg-dev-panel hidden';
+
+    const head = document.createElement('div');
+    head.className = 'sg-dev-head';
+    const title = document.createElement('span');
+    title.textContent = 'DEV · SOLO';
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'sg-dev-close';
+    closeBtn.textContent = '×';
+    closeBtn.title = 'Закрыть';
+    closeBtn.onclick = () => {
+      closeBtn.blur();
+      setDevPanelVisible(false);
+    };
+    head.append(title, closeBtn);
+
+    const body = document.createElement('div');
+    body.className = 'sg-dev-body';
+
+    const speedSec = document.createElement('div');
+    speedSec.className = 'sg-dev-sec';
+    const speedRow = document.createElement('div');
+    speedRow.className = 'sg-dev-row';
+    const speedLbl = document.createElement('span');
+    speedLbl.textContent = 'Скорость';
+    const speedVal = document.createElement('span');
+    speedVal.id = 'sg-dev-speed-val';
+    speedVal.className = 'sg-dev-val';
+    speedRow.append(speedLbl, speedVal);
+
+    const slider = document.createElement('input');
+    slider.id = 'sg-dev-speed-slider';
+    slider.type = 'range';
+    slider.className = 'sg-dev-slider';
+    slider.min = '0.5';
+    slider.max = '6';
+    slider.step = '0.25';
+    slider.value = String(_devSpeedMult);
+    slider.oninput = () => {
+      _devSpeedMult = Math.max(0.25, Math.min(8, Number(slider.value) || 1));
+      _applyDevSpeed();
+    };
+    slider.onchange = () => slider.blur();
+
+    const presets = document.createElement('div');
+    presets.className = 'sg-dev-presets';
+    [1, 1.5, 2, 3, 5].forEach((m) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'sg-dev-chip';
+      chip.dataset.mult = String(m);
+      chip.textContent = `${m}×`;
+      chip.onclick = () => {
+        chip.blur();
+        _devSpeedMult = m;
+        _applyDevSpeed();
+      };
+      presets.appendChild(chip);
+    });
+    speedSec.append(speedRow, slider, presets);
+
+    const lvlSec = document.createElement('div');
+    lvlSec.className = 'sg-dev-sec';
+    const lvlRow = document.createElement('div');
+    lvlRow.className = 'sg-dev-row';
+    const lvlLbl = document.createElement('span');
+    lvlLbl.textContent = 'Уровни';
+    const restartBtn = document.createElement('button');
+    restartBtn.type = 'button';
+    restartBtn.className = 'sg-dev-btn';
+    restartBtn.textContent = 'Рестарт';
+    restartBtn.onclick = () => {
+      restartBtn.blur();
+      if (_isCoopActive()) { _closeDevPanelForCoop(); return; }
+      const cur = typeof Level !== 'undefined' ? Level.getCurrentLevel?.() : null;
+      if (cur && typeof Viewport !== 'undefined' && Viewport.mode === 'play') {
+        Viewport.startLevelTransition(cur.name || cur.id, false);
+        setTimeout(() => {
+          _applyDevSpeed();
+          _renderDevLevels();
+        }, 180);
+      }
+    };
+    lvlRow.append(lvlLbl, restartBtn);
+
+    const lvlList = document.createElement('div');
+    lvlList.id = 'sg-dev-levels';
+    lvlList.className = 'sg-dev-levels';
+    lvlSec.append(lvlRow, lvlList);
+
+    body.append(speedSec, lvlSec);
+    el.append(head, body);
+    document.body.appendChild(el);
+    _devPanelEl = el;
+    _applyDevSpeed();
+    _renderDevLevels();
+    return el;
+  }
+
+  function _closeDevPanelForCoop() {
+    _devSpeedMult = 1;
+    setDevPanelVisible(false);
+  }
+
+  function setDevPanelVisible(show) {
+    if (show && _isCoopActive()) {
+      console.warn('Dev panel is available in solo mode only.');
+      return false;
+    }
+    _devPanelVisible = !!show;
+    const el = _ensureDevPanel();
+    el.classList.toggle('hidden', !_devPanelVisible);
+    if (_devPanelVisible) {
+      _applyDevSpeed();
+      _renderDevLevels();
+    }
+    return _devPanelVisible;
+  }
+
+  // Re-sync dev level highlight & speed multiplier when switching levels in solo
+  setInterval(() => {
+    if (_isCoopActive()) {
+      if (_devPanelVisible || _devSpeedMult !== 1) _closeDevPanelForCoop();
+      return;
+    }
+    const curId = (typeof Level !== 'undefined' && Level.data) ? Level.data.currentLevelId : null;
+    if (curId && curId !== _devLastLvlId) {
+      _devLastLvlId = curId;
+      if (_devSpeedMult !== 1) _applyDevSpeed();
+      if (_devPanelVisible) _renderDevLevels();
+    }
+  }, 400);
+
+  window.dev = (force) => {
+    const next = typeof force === 'boolean' ? force : !_devPanelVisible;
+    return setDevPanelVisible(next);
+  };
+
   window.StandaloneGame = {
     getConfig: () => ({ ..._config }),
     showLobby: showLobbyScreen,
@@ -1411,7 +1629,8 @@
     },
     launchSolo,
     launchCoopHost,
-    launchCoopJoin
+    launchCoopJoin,
+    toggleDevPanel: (force) => window.dev(force)
   };
 
   if (document.readyState === 'loading') {
