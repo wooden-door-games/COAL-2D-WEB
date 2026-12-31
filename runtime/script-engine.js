@@ -1217,10 +1217,17 @@ const ScriptEngine = {
     if (!Array.isArray(list) || !list.length) return;
     const sess = this.session;
     const snap = list.slice();
-    const ctxPid = (typeof Coop !== 'undefined' && Coop.active) ? (Coop.getContextPlayerId ? Coop.getContextPlayerId() : (Coop._contextPlayerId || Coop.activePlayerId || null)) : null;
+    const isCoop = typeof Coop !== 'undefined' && Coop.active;
+    const ctxPid = isCoop ? (Coop.getContextPlayerId ? Coop.getContextPlayerId() : (Coop._contextPlayerId || Coop.activePlayerId || null)) : null;
+    const curLvlId = isCoop
+      ? ((ctxPid && Coop.players?.get(ctxPid)?.levelId) || Coop.getPlayer?.()?.levelId || Level.data?.currentLevelId || null)
+      : (typeof Level !== 'undefined' ? (Level.data?.currentLevelId || null) : null);
     for (let i = 0; i < snap.length; i++) {
-      const fn = snap[i];
+      const entry = snap[i];
+      const fn = typeof entry === 'function' ? entry : entry?.fn;
       if (typeof fn !== 'function') continue;
+      const eLvl = (entry && typeof entry === 'object') ? entry.levelId : null;
+      if (isCoop && eLvl && curLvlId && eLvl !== curLvlId) continue;
       Promise.resolve().then(() => {
         if (!this.running || this.session !== sess) return;
         if (ctxPid && typeof Coop !== 'undefined' && Coop.active) {

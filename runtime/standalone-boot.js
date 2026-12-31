@@ -1213,6 +1213,7 @@
 
       if (typeof Coop !== 'undefined' && Coop.active && Coop.handlePlayKeyDown?.(e)) return;
       if (typeof RetroMinigameUI !== 'undefined' && RetroMinigameUI.isBlocking?.()) return;
+      if (typeof GeneratorMinigameUI !== 'undefined' && GeneratorMinigameUI.isBlocking?.()) return;
       if (typeof CoalEvents !== 'undefined') {
         if (CoalEvents.onKeyDown && CoalEvents.onKeyDown(e)) return;
         if (CoalEvents.isBlocking && CoalEvents.isBlocking()) {
@@ -1407,6 +1408,7 @@
   let _devPanelVisible = false;
   let _devSpeedMult = 1;
   let _devLastLvlId = null;
+  let _devLastInvSig = '';
 
   function _isCoopActive() {
     return typeof Coop !== 'undefined' && !!(Coop.active || Coop.netMode);
@@ -1470,6 +1472,105 @@
           _applyDevSpeed();
           _renderDevLevels();
         }, 180);
+      };
+      list.appendChild(btn);
+    });
+  }
+
+  function _getDevItemAddKey(def) {
+    if (!def) return null;
+    if (def.name && typeof ItemDefs !== 'undefined' && ItemDefs.find?.(def.name)?.id === def.id) {
+      return def.name;
+    }
+    return def.id || def.name || null;
+  }
+
+  function _countDevItem(def) {
+    if (!def || typeof ScriptEngine === 'undefined' || !Array.isArray(ScriptEngine.inventory)) return 0;
+    let count = 0;
+    for (let i = 0; i < ScriptEngine.inventory.length; i++) {
+      const it = ScriptEngine.inventory[i];
+      if (!it) continue;
+      if (it.itemId === def.id || it.id === def.id || (def.name && (it.id === def.name || it.name === def.name))) count++;
+    }
+    return count;
+  }
+
+  function _getDevInvSig() {
+    if (typeof ScriptEngine === 'undefined' || !Array.isArray(ScriptEngine.inventory)) return '';
+    return ScriptEngine.inventory.map(it => `${it?.itemId || ''}:${it?.id || ''}`).join('|');
+  }
+
+  function _giveDevItem(def) {
+    if (_isCoopActive()) {
+      _closeDevPanelForCoop();
+      return;
+    }
+    const key = _getDevItemAddKey(def);
+    if (!key || typeof ScriptEngine === 'undefined' || typeof ScriptEngine.addItem !== 'function') return;
+    const doAdd = () => {
+      if (_isCoopActive()) {
+        _closeDevPanelForCoop();
+        return;
+      }
+      ScriptEngine.addItem(key);
+      _devLastInvSig = _getDevInvSig();
+      _renderDevItems();
+    };
+    if (typeof Viewport !== 'undefined' && Viewport.mode === 'play' && ScriptEngine.running) {
+      doAdd();
+    } else {
+      launchSolo();
+      setTimeout(() => {
+        if (!_isCoopActive() && ScriptEngine.running) doAdd();
+      }, 120);
+    }
+  }
+
+  function _renderDevItems() {
+    if (!_devPanelEl || typeof Level === 'undefined') return;
+    const list = _devPanelEl.querySelector('#sg-dev-items');
+    if (!list) return;
+    list.innerHTML = '';
+    const entries = Object.values(Level.data?.items || {}).filter(Boolean);
+    if (!entries.length) {
+      const empty = document.createElement('div');
+      empty.className = 'sg-dev-empty';
+      empty.textContent = 'Предметов нет';
+      list.appendChild(empty);
+      return;
+    }
+    entries.forEach((def) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sg-dev-item';
+      const disp = String(def.displayName || '').trim();
+      const mainText = disp || def.name || def.id;
+
+      const mainWrap = document.createElement('span');
+      mainWrap.className = 'sg-dev-item-main';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'sg-dev-item-name';
+      nameSpan.textContent = mainText;
+      mainWrap.appendChild(nameSpan);
+
+      if (disp && def.name && disp !== def.name) {
+        const idSpan = document.createElement('span');
+        idSpan.className = 'sg-dev-item-id';
+        idSpan.textContent = def.name;
+        mainWrap.appendChild(idSpan);
+      }
+
+      const cnt = _countDevItem(def);
+      const badge = document.createElement('span');
+      badge.className = 'sg-dev-item-cnt' + (cnt > 0 ? ' has-item' : '');
+      badge.textContent = cnt > 0 ? `×${cnt}` : '+';
+
+      btn.append(mainWrap, badge);
+      btn.title = `Выдать: ${mainText}${def.name && disp !== def.name ? ` (${def.name})` : ''}`;
+      btn.onclick = () => {
+        btn.blur();
+        _giveDevItem(def);
       };
       list.appendChild(btn);
     });
@@ -1570,11 +1671,39 @@
     lvlList.className = 'sg-dev-levels';
     lvlSec.append(lvlRow, lvlList);
 
-    body.append(speedSec, lvlSec);
+    const itemSec = document.createElement('div');
+    itemSec.className = 'sg-dev-sec';
+    const itemRow = document.createElement('div');
+    itemRow.className = 'sg-dev-row';
+    const itemLbl = document.createElement('span');
+    itemLbl.textContent = 'Предметы';
+    const clearInvBtn = document.createElement('button');
+    clearInvBtn.type = 'button';
+    clearInvBtn.className = 'sg-dev-btn';
+    clearInvBtn.textContent = 'Очистить';
+    clearInvBtn.onclick = () => {
+      clearInvBtn.blur();
+      if (_isCoopActive()) { _closeDevPanelForCoop(); return; }
+      if (typeof ScriptEngine !== 'undefined' && Array.isArray(ScriptEngine.inventory)) {
+        ScriptEngine.inventory.length = 0;
+        ScriptEngine.activeSlotIdx = -1;
+        _devLastInvSig = '';
+        _renderDevItems();
+      }
+    };
+    itemRow.append(itemLbl, clearInvBtn);
+
+    const itemList = document.createElement('div');
+    itemList.id = 'sg-dev-items';
+    itemList.className = 'sg-dev-items';
+    itemSec.append(itemRow, itemList);
+
+    body.append(speedSec, itemSec, lvlSec);
     el.append(head, body);
     document.body.appendChild(el);
     _devPanelEl = el;
     _applyDevSpeed();
+    _renderDevItems();
     _renderDevLevels();
     return el;
   }
@@ -1593,13 +1722,15 @@
     const el = _ensureDevPanel();
     el.classList.toggle('hidden', !_devPanelVisible);
     if (_devPanelVisible) {
+      _devLastInvSig = _getDevInvSig();
       _applyDevSpeed();
+      _renderDevItems();
       _renderDevLevels();
     }
     return _devPanelVisible;
   }
 
-  // Re-sync dev level highlight & speed multiplier when switching levels in solo
+  // Re-sync dev level highlight, inventory counts & speed multiplier in solo
   setInterval(() => {
     if (_isCoopActive()) {
       if (_devPanelVisible || _devSpeedMult !== 1) _closeDevPanelForCoop();
@@ -1610,6 +1741,13 @@
       _devLastLvlId = curId;
       if (_devSpeedMult !== 1) _applyDevSpeed();
       if (_devPanelVisible) _renderDevLevels();
+    }
+    if (_devPanelVisible) {
+      const invSig = _getDevInvSig();
+      if (invSig !== _devLastInvSig) {
+        _devLastInvSig = invSig;
+        _renderDevItems();
+      }
     }
   }, 400);
 
