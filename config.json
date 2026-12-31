@@ -1,0 +1,19 @@
+{
+  "title": "COAL 2D (WEB): ЭПИЗОД 1",
+  "version": "1.0.0",
+  "appId": "coal-2d-web-1",
+  "logoPath": "assets/logo.png",
+  "faviconPath": "assets/favicon.png",
+  "donationUrl": "https://www.donationalerts.com/r/gobbru",
+  "menuMusicTrack": "lobby.mp3",
+  "allowCoop": true,
+  "maxPlayers": 4,
+  "customRelayUrl": "",
+  "vercelRelayUrl": "/api/relay",
+  "enableCustomWs": true,
+  "enableVercelRelay": true,
+  "enableMqtt": true,
+  "enableWebrtc": true,
+  "enableBtTrackers": true,
+  "enablePeerJs": true
+}
