@@ -242,403 +242,8 @@
       Level._objMapLen = -1;
       if (typeof Level.migrate === 'function') Level.migrate();
       if (typeof Level._bindLevelAccessors === 'function') Level._bindLevelAccessors();
-      _capturePristineLevelsIndex();
       switchToStartLevel();
     } catch (_) {}
-  }
-
-  // ---------- Solo auto-save & continue system (standalone only) ----------
-  const _SOLO_SAVE_VERSION = 1;
-  const _TRACKED_OBJ_FIELDS = [
-    'x', 'y', 'rotation', 'visible', 'opacity', 'w', 'h', 'scaleX', 'scaleY',
-    'solid', 'collisionMode', 'locked', 'text', 'spriteId', 'imageId',
-    'color', 'intensity', 'radius', 'enabled'
-  ];
-  const _TRACKED_PROMPT_FIELDS = [
-    'enabled', 'actionText', 'objectText', 'keyCode', 'holdDuration', 'distance', 'offsetX', 'offsetY'
-  ];
-  let _pristineLevelsIndex = null; // Map<lvlId, { map: Map<objId, snapshot> }>
-  let _soloSaveTimer = null;
-  let _soloLastDirtySig = '';
-  let _soloLastSaveAt = 0;
-  let _soloAccumulatedPlayMs = 0;
-  let _soloSessionStartedAt = 0;
-
-  function _soloSaveKey() {
-    const id = String(_config.appId || 'coal2d-game').trim() || 'coal2d-game';
-    return `coal2d_solo_save_v1::${id}`;
-  }
-
-  function _cloneTrackedPrompt(p) {
-    if (!p || typeof p !== 'object') return null;
-    const out = {};
-    for (let i = 0; i < _TRACKED_PROMPT_FIELDS.length; i++) {
-      const k = _TRACKED_PROMPT_FIELDS[i];
-      if (p[k] !== undefined) out[k] = p[k];
-    }
-    return out;
-  }
-
-  function _cloneTrackedObj(o) {
-    if (!o || typeof o !== 'object' || !o.id) return null;
-    const out = { id: o.id };
-    for (let i = 0; i < _TRACKED_OBJ_FIELDS.length; i++) {
-      const k = _TRACKED_OBJ_FIELDS[i];
-      if (o[k] !== undefined) out[k] = o[k];
-    }
-    if (o.prompt && typeof o.prompt === 'object') {
-      out.prompt = _cloneTrackedPrompt(o.prompt);
-    }
-    return out;
-  }
-
-  function _cloneAddedObj(o) {
-    if (!o || typeof o !== 'object') return null;
-    try {
-      const raw = JSON.parse(JSON.stringify(o));
-      if (raw && typeof raw.dataUrl === 'string' && raw.dataUrl.length > 256) delete raw.dataUrl;
-      return raw;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function _capturePristineLevelsIndex() {
-    if (typeof Level === 'undefined' || !Level.data?.levels) return;
-    const idx = new Map();
-    const lvls = Level.data.levels;
-    const keys = Object.keys(lvls);
-    for (let i = 0; i < keys.length; i++) {
-      const lid = keys[i];
-      const lvl = lvls[lid];
-      if (!lvl || !Array.isArray(lvl.objects)) continue;
-      const objMap = new Map();
-      for (let j = 0; j < lvl.objects.length; j++) {
-        const snap = _cloneTrackedObj(lvl.objects[j]);
-        if (snap) objMap.set(snap.id, snap);
-      }
-      idx.set(lid, objMap);
-    }
-    _pristineLevelsIndex = idx;
-  }
-
-  function _diffLevelObjects() {
-    if (typeof Level === 'undefined' || !Level.data?.levels || !_pristineLevelsIndex) return {};
-    const diffs = {};
-    const curLvlId = Level.data.currentLevelId;
-    const lvls = Level.data.levels;
-    const lvlIds = Object.keys(lvls);
-
-    for (let li = 0; li < lvlIds.length; li++) {
-      const lid = lvlIds[li];
-      const lvl = lvls[lid];
-      if (!lvl) continue;
-      const curObjs = (lid === curLvlId && Array.isArray(Level.data.objects))
-        ? Level.data.objects
-        : (Array.isArray(lvl.objects) ? lvl.objects : []);
-      const baseMap = _pristineLevelsIndex.get(lid);
-      if (!baseMap) continue;
-
-      const curIds = new Set();
-      const addedObjects = [];
-      const modified = {};
-      let hasChange = false;
-
-      for (let oi = 0; oi < curObjs.length; oi++) {
-        const obj = curObjs[oi];
-        if (!obj || !obj.id) continue;
-        curIds.add(obj.id);
-        const base = baseMap.get(obj.id);
-        if (!base) {
-          const cloned = _cloneAddedObj(obj);
-          if (cloned) {
-            addedObjects.push(cloned);
-            hasChange = true;
-          }
-          continue;
-        }
-        const patch = {};
-        let objChanged = false;
-        for (let fi = 0; fi < _TRACKED_OBJ_FIELDS.length; fi++) {
-          const fk = _TRACKED_OBJ_FIELDS[fi];
-          const cv = obj[fk];
-          const bv = base[fk];
-          if (cv !== bv && !(cv === undefined && bv === undefined)) {
-            if (typeof cv === 'number' && typeof bv === 'number' && Math.abs(cv - bv) < 1e-4) continue;
-            patch[fk] = cv === undefined ? null : cv;
-            objChanged = true;
-          }
-        }
-        if (obj.prompt || base.prompt) {
-          const pPatch = {};
-          let pChanged = false;
-          for (let pi = 0; pi < _TRACKED_PROMPT_FIELDS.length; pi++) {
-            const pk = _TRACKED_PROMPT_FIELDS[pi];
-            const cv = obj.prompt ? obj.prompt[pk] : undefined;
-            const bv = base.prompt ? base.prompt[pk] : undefined;
-            if (cv !== bv && !(cv === undefined && bv === undefined)) {
-              if (typeof cv === 'number' && typeof bv === 'number' && Math.abs(cv - bv) < 1e-4) continue;
-              pPatch[pk] = cv === undefined ? null : cv;
-              pChanged = true;
-            }
-          }
-          if (pChanged) {
-            patch.prompt = pPatch;
-            objChanged = true;
-          }
-        }
-        if (objChanged) {
-          modified[obj.id] = patch;
-          hasChange = true;
-        }
-      }
-
-      const destroyedIds = [];
-      baseMap.forEach((_, bid) => {
-        if (!curIds.has(bid)) {
-          destroyedIds.push(bid);
-          hasChange = true;
-        }
-      });
-
-      if (hasChange) {
-        const entry = {};
-        if (destroyedIds.length) entry.destroyedIds = destroyedIds;
-        if (addedObjects.length) entry.addedObjects = addedObjects;
-        if (Object.keys(modified).length) entry.modified = modified;
-        diffs[lid] = entry;
-      }
-    }
-    return diffs;
-  }
-
-  function _applyLevelDiffs(levelDiffs) {
-    if (!levelDiffs || typeof levelDiffs !== 'object' || typeof Level === 'undefined' || !Level.data?.levels) return;
-    const lvlIds = Object.keys(levelDiffs);
-    for (let li = 0; li < lvlIds.length; li++) {
-      const lid = lvlIds[li];
-      const diff = levelDiffs[lid];
-      const lvl = Level.data.levels[lid];
-      if (!diff || !lvl || !Array.isArray(lvl.objects)) continue;
-
-      if (Array.isArray(diff.destroyedIds) && diff.destroyedIds.length) {
-        const delSet = new Set(diff.destroyedIds);
-        lvl.objects = lvl.objects.filter(o => !o || !delSet.has(o.id));
-      }
-
-      if (Array.isArray(diff.addedObjects) && diff.addedObjects.length) {
-        const existing = new Set(lvl.objects.map(o => o?.id).filter(Boolean));
-        for (let ai = 0; ai < diff.addedObjects.length; ai++) {
-          const ao = diff.addedObjects[ai];
-          if (ao && ao.id && !existing.has(ao.id)) {
-            lvl.objects.push(JSON.parse(JSON.stringify(ao)));
-            existing.add(ao.id);
-          }
-        }
-      }
-
-      if (diff.modified && typeof diff.modified === 'object') {
-        const byId = new Map();
-        for (let oi = 0; oi < lvl.objects.length; oi++) {
-          if (lvl.objects[oi]?.id) byId.set(lvl.objects[oi].id, lvl.objects[oi]);
-        }
-        const modIds = Object.keys(diff.modified);
-        for (let mi = 0; mi < modIds.length; mi++) {
-          const oid = modIds[mi];
-          const obj = byId.get(oid);
-          const patch = diff.modified[oid];
-          if (!obj || !patch) continue;
-          const pKeys = Object.keys(patch);
-          for (let ki = 0; ki < pKeys.length; ki++) {
-            const pk = pKeys[ki];
-            if (pk === 'prompt' && patch.prompt && typeof patch.prompt === 'object') {
-              if (!obj.prompt || typeof obj.prompt !== 'object') obj.prompt = {};
-              const prKeys = Object.keys(patch.prompt);
-              for (let pri = 0; pri < prKeys.length; pri++) {
-                const prk = prKeys[pri];
-                const v = patch.prompt[prk];
-                if (v === null) delete obj.prompt[prk];
-                else obj.prompt[prk] = v;
-              }
-            } else {
-              const v = patch[pk];
-              if (v === null) delete obj[pk];
-              else obj[pk] = v;
-            }
-          }
-        }
-      }
-    }
-    Level._objMapSrc = null;
-    Level._objMap = null;
-    Level._objMapLen = -1;
-  }
-
-  function _isSoloSaveSafeNow() {
-    if (_isCoopActive()) return false;
-    if (typeof Viewport === 'undefined' || Viewport.mode !== 'play' || !Viewport.play) return false;
-    if (typeof ScriptEngine === 'undefined' || !ScriptEngine.running) return false;
-    if (Viewport.transition?.active || Viewport.camCutscene?.active || Viewport.trainCrash?.active) return false;
-    const p = Viewport.play;
-    if (p.controlsEnabled === false || p.stuckToId || p.stuckLockControls) return false;
-    if (typeof RetroMinigameUI !== 'undefined' && RetroMinigameUI.isBlocking?.()) return false;
-    if (typeof GeneratorMinigameUI !== 'undefined' && GeneratorMinigameUI.isBlocking?.()) return false;
-    if (typeof GameUI !== 'undefined' && (GameUI.isOpen?.() || GameUI.blocking?.())) return false;
-    if (ScriptEngine.pipesMinigame?.active) return false;
-    if (typeof CoalEvents !== 'undefined' && CoalEvents.isSequenceActive?.()) return false;
-    if (typeof Level !== 'undefined' && Level.isSideView?.() && !p.grounded && !p.ladderId && !p.sofaId) return false;
-    if (ScriptEngine._playtestEnv?.parkourActive) return false;
-    return true;
-  }
-
-  function _getCurrentSoloPlayTimeMs() {
-    const active = _soloSessionStartedAt > 0 ? Math.max(0, Date.now() - _soloSessionStartedAt) : 0;
-    return Math.max(0, _soloAccumulatedPlayMs + active);
-  }
-
-  function _computeSoloDirtySig() {
-    if (typeof Viewport === 'undefined' || !Viewport.play || typeof Level === 'undefined') return '';
-    const p = Viewport.play;
-    const lvlId = Level.getCurrentLevel?.()?.id || Level.data?.currentLevelId || '';
-    const inv = Array.isArray(ScriptEngine?.inventory)
-      ? ScriptEngine.inventory.map(it => `${it?.id || ''}:${it?.on ? 1 : 0}`).join(',')
-      : '';
-    const envCnt = ScriptEngine?._playtestEnv ? Object.keys(ScriptEngine._playtestEnv).length : 0;
-    const inter = ScriptEngine?.runStats?.interactions || 0;
-    const activeSlot = ScriptEngine?.activeSlotIdx ?? -1;
-    const qx = Math.round((p.x || 0) / 8);
-    const qy = Math.round((p.y || 0) / 8);
-    return `${lvlId}|${qx},${qy}|${activeSlot}|${inv}|${envCnt}|${inter}`;
-  }
-
-  function collectSoloSavePayload() {
-    if (typeof Viewport === 'undefined' || !Viewport.play || typeof Level === 'undefined' || typeof ScriptEngine === 'undefined') {
-      return null;
-    }
-    const curLvl = Level.getCurrentLevel?.();
-    if (!curLvl || !curLvl.id) return null;
-    const p = Viewport.play;
-    const cleanSpeed = (_devSpeedMult !== 1) ? _getBaseWalkSpeed() : (Number.isFinite(p.speed) && p.speed > 0 ? p.speed : _getBaseWalkSpeed());
-    const lastPos = (Viewport._levelLastPlayerPos && typeof Viewport._levelLastPlayerPos.entries === 'function')
-      ? Array.from(Viewport._levelLastPlayerPos.entries()).map(([k, v]) => [k, { x: v.x, y: v.y, angle: v.angle || 0 }])
-      : [];
-    const inv = Array.isArray(ScriptEngine.inventory)
-      ? ScriptEngine.inventory.map(it => {
-          const copy = { ...it };
-          if (typeof copy.icon === 'string' && copy.icon.length > 512) delete copy.icon;
-          return copy;
-        })
-      : [];
-    return {
-      v: _SOLO_SAVE_VERSION,
-      appId: _config.appId || 'coal2d-game',
-      savedAt: Date.now(),
-      playTimeMs: _getCurrentSoloPlayTimeMs(),
-      levelId: curLvl.id,
-      levelName: curLvl.header || curLvl.name || curLvl.id,
-      player: {
-        x: Math.round((p.x || 0) * 100) / 100,
-        y: Math.round((p.y || 0) * 100) / 100,
-        camX: Math.round((p.camX ?? p.x ?? 0) * 100) / 100,
-        camY: Math.round((p.camY ?? p.y ?? 0) * 100) / 100,
-        angle: Math.round((p.angle || 0) * 1000) / 1000,
-        facing: p.facing === -1 ? -1 : 1,
-        speed: cleanSpeed,
-        jumpMultiplier: Number.isFinite(p.jumpMultiplier) && p.jumpMultiplier > 0 ? p.jumpMultiplier : 1,
-        zoom: Number.isFinite(p.zoom) && p.zoom > 0.1 ? Math.round(p.zoom * 1000) / 1000 : undefined
-      },
-      inventory: inv,
-      activeSlotIdx: Number.isInteger(ScriptEngine.activeSlotIdx) ? ScriptEngine.activeSlotIdx : -1,
-      lastPosByLevel: lastPos,
-      engineState: ScriptEngine.exportSoloState?.() || null,
-      levelDiffs: _diffLevelObjects()
-    };
-  }
-
-  function _syncSoloSaveBadge() {
-    const tag = document.getElementById('sg-solo-save-tag');
-    if (!tag) return;
-    tag.classList.toggle('hidden', !loadSoloSave());
-  }
-
-  function saveSoloProgress(force = false) {
-    if (!_isSoloSaveSafeNow()) return false;
-    const sig = _computeSoloDirtySig();
-    if (!force && sig && sig === _soloLastDirtySig && (Date.now() - _soloLastSaveAt) < 12000) {
-      return false;
-    }
-    const payload = collectSoloSavePayload();
-    if (!payload) return false;
-    try {
-      localStorage.setItem(_soloSaveKey(), JSON.stringify(payload));
-      _soloLastDirtySig = sig;
-      _soloLastSaveAt = Date.now();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function scheduleSoloSave(delayMs = 300) {
-    if (_soloSaveTimer) {
-      clearTimeout(_soloSaveTimer);
-      _soloSaveTimer = null;
-    }
-    _soloSaveTimer = setTimeout(() => {
-      _soloSaveTimer = null;
-      saveSoloProgress(true);
-    }, Math.max(50, Number(delayMs) || 300));
-  }
-
-  function loadSoloSave() {
-    try {
-      const raw = localStorage.getItem(_soloSaveKey());
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return null;
-      if (parsed.v !== _SOLO_SAVE_VERSION) return null;
-      const curAppId = _config.appId || 'coal2d-game';
-      if (parsed.appId && parsed.appId !== curAppId) return null;
-      if (!parsed.levelId || typeof Level === 'undefined' || !Level.data?.levels?.[parsed.levelId]) return null;
-      if (!parsed.player || !Number.isFinite(Number(parsed.player.x)) || !Number.isFinite(Number(parsed.player.y))) return null;
-      return parsed;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function clearSoloSave() {
-    if (_soloSaveTimer) {
-      clearTimeout(_soloSaveTimer);
-      _soloSaveTimer = null;
-    }
-    _soloLastDirtySig = '';
-    _soloLastSaveAt = 0;
-    try { localStorage.removeItem(_soloSaveKey()); } catch (_) {}
-    _syncSoloSaveBadge();
-  }
-
-  function _formatSaveTimestamp(ts) {
-    const n = Number(ts);
-    if (!Number.isFinite(n) || n <= 0) return 'недавно';
-    const d = new Date(n);
-    const now = new Date();
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mm = String(d.getMinutes()).padStart(2, '0');
-    if (d.toDateString() === now.toDateString()) return `сегодня в ${hh}:${mm}`;
-    const dd = String(d.getDate()).padStart(2, '0');
-    const mo = String(d.getMonth() + 1).padStart(2, '0');
-    return `${dd}.${mo} в ${hh}:${mm}`;
-  }
-
-  function _formatPlayDuration(ms) {
-    const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
-    const hrs = Math.floor(totalSec / 3600);
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = totalSec % 60;
-    if (hrs > 0) return `${hrs} ч ${mins} мин`;
-    if (mins > 0) return `${mins} мин ${secs} сек`;
-    return `${secs} сек`;
   }
 
   function showLoadError(msg) {
@@ -1089,91 +694,6 @@
     document.body.appendChild(backdrop);
   }
 
-  function closeContinueModal() {
-    const backdrop = document.getElementById('sg-continue-modal');
-    if (backdrop) backdrop.remove();
-    if (!document.getElementById('sg-donate-modal') && (typeof GameMenu === 'undefined' || !GameMenu.isAnyPanelOpen?.())) {
-      setSubpanelOpen(false);
-    }
-  }
-
-  function openContinueModal(save) {
-    closeContinueModal();
-    if (!save) {
-      launchSolo(false);
-      return;
-    }
-    setSubpanelOpen(true);
-
-    const backdrop = document.createElement('div');
-    backdrop.id = 'sg-continue-modal';
-    backdrop.className = 'sg-modal-backdrop';
-
-    const card = document.createElement('div');
-    card.className = 'sg-modal-card';
-
-    const head = document.createElement('div');
-    head.className = 'sg-card-head';
-    const hTitle = document.createElement('span');
-    hTitle.textContent = 'Сохранённая игра';
-    head.appendChild(hTitle);
-
-    const body = document.createElement('div');
-    body.className = 'sg-modal-body';
-
-    const msg = document.createElement('div');
-    msg.textContent = 'Найдено автосохранение одиночной игры. Продолжить с того же места или стереть прогресс и начать заново?';
-
-    const meta = document.createElement('div');
-    meta.className = 'sg-save-meta';
-    const lvlLine = document.createElement('div');
-    lvlLine.append('Локация: ');
-    const lvlStrong = document.createElement('strong');
-    lvlStrong.textContent = String(save.levelName || save.levelId || 'Уровень');
-    lvlLine.appendChild(lvlStrong);
-
-    const timeLine = document.createElement('div');
-    timeLine.append(`Сохранено ${_formatSaveTimestamp(save.savedAt)} · В игре: ${_formatPlayDuration(save.playTimeMs)}`);
-    meta.append(lvlLine, timeLine);
-
-    const acts = document.createElement('div');
-    acts.className = 'sg-modal-actions-col';
-
-    const btnResume = document.createElement('button');
-    btnResume.type = 'button';
-    btnResume.className = 'sg-btn sg-btn-primary sg-btn-center';
-    btnResume.textContent = 'Продолжить игру';
-    btnResume.onclick = () => {
-      closeContinueModal();
-      launchSolo(true);
-    };
-
-    const btnWipe = document.createElement('button');
-    btnWipe.type = 'button';
-    btnWipe.className = 'sg-btn sg-btn-danger sg-btn-center';
-    btnWipe.textContent = 'Стереть сейв и начать заново';
-    btnWipe.onclick = () => {
-      closeContinueModal();
-      clearSoloSave();
-      launchSolo(false);
-    };
-
-    const btnCancel = document.createElement('button');
-    btnCancel.type = 'button';
-    btnCancel.className = 'sg-btn sg-btn-center';
-    btnCancel.textContent = 'Отмена';
-    btnCancel.onclick = () => closeContinueModal();
-
-    acts.append(btnResume, btnWipe, btnCancel);
-    body.append(msg, meta, acts);
-    card.append(head, body);
-    backdrop.appendChild(card);
-    backdrop.onclick = (e) => {
-      if (e.target === backdrop) closeContinueModal();
-    };
-    document.body.appendChild(backdrop);
-  }
-
   function setMenuView(view, role = 'none') {
     _menuView = view;
     if (role !== undefined) _coopRole = role;
@@ -1304,19 +824,9 @@
 
     const btnSolo = makeMenuBtn('Играть в соло (Эпизод 1)', 'sg-dot-blue', () => {
       showBanner('', false);
-      const save = loadSoloSave();
-      if (save) {
-        openContinueModal(save);
-      } else {
-        launchSolo(false);
-      }
+      launchSolo();
     }, { primary: true });
     btnSolo.id = 'sg-btn-solo';
-    const saveTag = document.createElement('span');
-    saveTag.id = 'sg-solo-save-tag';
-    saveTag.className = 'sg-beta-tag sg-save-tag hidden';
-    saveTag.textContent = 'Есть сейв';
-    btnSolo.appendChild(saveTag);
     tabMain.appendChild(btnSolo);
 
     const canCoop = !!(_config.allowCoop && typeof window.NetCoop !== 'undefined');
@@ -1566,32 +1076,14 @@
     }
   }
 
-  function launchSolo(useSave = false) {
+  function launchSolo() {
     unlockMobileAudio();
-    const save = useSave ? loadSoloSave() : null;
     restorePristineLevelData();
-    let pristineSnapshot = null;
-    if (save && typeof Level !== 'undefined') {
-      try {
-        pristineSnapshot = Level.undoSnapshot?.() || null;
-        if (save.levelDiffs) _applyLevelDiffs(save.levelDiffs);
-        if (save.levelId && typeof Level.switchLevel === 'function') {
-          Level.switchLevel(save.levelId, { savePrev: false, restoreCam: false });
-        }
-      } catch (_) {
-        restorePristineLevelData();
-        pristineSnapshot = null;
-      }
-    }
-    _soloAccumulatedPlayMs = save ? Math.max(0, Number(save.playTimeMs) || 0) : 0;
-    _soloSessionStartedAt = Date.now();
-    _soloLastDirtySig = '';
-    _soloLastSaveAt = Date.now();
     hideLobbyScreen();
     document.body.classList.add('playing');
     try { document.activeElement?.blur?.(); } catch (_) {}
     if (typeof Viewport !== 'undefined' && Viewport.startPlay) {
-      Viewport.startPlay(null, { coop: false, resumeSave: save, pristineSnapshot });
+      Viewport.startPlay(null, { coop: false });
       Viewport.render?.();
     }
   }
@@ -1712,12 +1204,6 @@
       }
       if (typeof Viewport === 'undefined' || Viewport.mode !== 'play') {
         if (e.key === 'Escape') {
-          const contModal = document.getElementById('sg-continue-modal');
-          if (contModal) {
-            e.preventDefault();
-            closeContinueModal();
-            return;
-          }
           const donateModal = document.getElementById('sg-donate-modal');
           if (donateModal) {
             e.preventDefault();
@@ -1917,11 +1403,10 @@
 
       hideLoader();
       bindGameplayInput();
-      document.addEventListener('visibilitychange', () => {
-        if (document.hidden) saveSoloProgress(true);
-      });
-      window.addEventListener('pagehide', () => saveSoloProgress(true));
-      window.addEventListener('beforeunload', () => saveSoloProgress(true));
+      try {
+        const id = String(_config.appId || 'coal2d-game').trim() || 'coal2d-game';
+        localStorage.removeItem(`coal2d_solo_save_v1::${id}`);
+      } catch (_) {}
       startGameLoop();
       showLobbyScreen();
     } catch (err) {
@@ -2302,17 +1787,11 @@
     return _devPanelVisible;
   }
 
-  // Re-sync dev level highlight, inventory counts, speed multiplier & solo autosave
-  let _soloAutoSaveTick = 0;
+  // Re-sync dev level highlight, inventory counts & speed multiplier
   setInterval(() => {
     if (_isCoopActive()) {
       if (_devPanelVisible || _devSpeedMult !== 1) _closeDevPanelForCoop();
       return;
-    }
-    _soloAutoSaveTick++;
-    if (_soloAutoSaveTick >= 6) {
-      _soloAutoSaveTick = 0;
-      saveSoloProgress(false);
     }
     const curId = (typeof Level !== 'undefined' && Level.data) ? Level.data.currentLevelId : null;
     if (curId && curId !== _devLastLvlId) {
@@ -2342,19 +1821,14 @@
     unlockMobileAudio,
     onSubpanelOpen: () => setSubpanelOpen(true),
     onSubpanelClose: () => {
-      if (!document.getElementById('sg-donate-modal') && !document.getElementById('sg-continue-modal')) {
+      if (!document.getElementById('sg-donate-modal')) {
         setSubpanelOpen(false);
       }
     },
     launchSolo,
     launchCoopHost,
     launchCoopJoin,
-    toggleDevPanel: (force) => window.dev(force),
-    canSaveSoloNow: _isSoloSaveSafeNow,
-    saveBeforeExit: () => saveSoloProgress(true),
-    scheduleSoloSave,
-    clearSoloSave,
-    hasSoloSave: () => !!loadSoloSave()
+    toggleDevPanel: (force) => window.dev(force)
   };
 
   if (document.readyState === 'loading') {

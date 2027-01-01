@@ -2275,36 +2275,24 @@ cancelSpawnPick() {
     this.saveCurrentLevelCam();
     if (typeof Coop !== 'undefined') Coop.reset(true);
     this.thoughtState.alpha = 0; this.thoughtState.forceUntil = 0; this.thoughtState.suppress = false;
-    if (SpriteEditor.active) SpriteEditor.exit(true);
-    this.playtestInitialSnapshot = (opts && opts.pristineSnapshot) || Level.undoSnapshot();
+    this.playtestInitialSnapshot = Level.undoSnapshot();
     if (this._levelLastPlayerPos) this._levelLastPlayerPos.clear();
-
-    const resume = (opts && opts.resumeSave && typeof opts.resumeSave === 'object') ? opts.resumeSave : null;
-    if (resume && Array.isArray(resume.lastPosByLevel)) {
-      if (!this._levelLastPlayerPos) this._levelLastPlayerPos = new Map();
-      for (const entry of resume.lastPosByLevel) {
-        if (Array.isArray(entry) && entry[0] && entry[1]) {
-          this._levelLastPlayerPos.set(String(entry[0]), { ...entry[1] });
-        }
-      }
-    }
 
     const lvl = Level.getCurrentLevel();
     const spawn = Level.data.objects.find(o => o.type === 'playerSpawn');
     const cam = Level.data.camera, pCfg = Level.data.player || {}, p = this.play;
-    const rp = resume?.player || null;
-    p.x = rp ? Number(rp.x || 0) : (customPos ? customPos.x : (spawn?.x || 0));
-    p.y = rp ? Number(rp.y || 0) : (customPos ? customPos.y : (spawn?.y || 0));
-    p.camX = rp && Number.isFinite(rp.camX) ? rp.camX : p.x;
-    p.camY = rp && Number.isFinite(rp.camY) ? rp.camY : p.y;
-    p.speed = (rp && Number.isFinite(rp.speed) && rp.speed > 0) ? rp.speed : (pCfg.walkSpeed ?? 185);
+    p.x = customPos ? customPos.x : (spawn?.x || 0);
+    p.y = customPos ? customPos.y : (spawn?.y || 0);
+    p.camX = p.x;
+    p.camY = p.y;
+    p.speed = pCfg.walkSpeed ?? 185;
     const defaultZoom = cam.allowZoom ? Math.min(Math.max(cam.minZoom, cam.maxZoom), Math.max(Math.min(cam.minZoom, cam.maxZoom), cam.zoom)) : cam.zoom;
-    p.zoom = (rp && Number.isFinite(rp.zoom) && rp.zoom > 0.1) ? rp.zoom : defaultZoom;
-    p.angle = (rp && Number.isFinite(rp.angle)) ? rp.angle : (spawn ? ((spawn.rotation || 0) * Math.PI / 180) : 0);
+    p.zoom = defaultZoom;
+    p.angle = spawn ? ((spawn.rotation || 0) * Math.PI / 180) : 0;
     p.targetAngle = p.angle;
     p.vx = 0; p.vy = 0;
     p._iceVx = 0; p._iceVy = 0; p._onIce = false; p._actualVx = 0; p._moveInputX = 0;
-    p.facing = (rp && (rp.facing === -1 || rp.facing === 1)) ? rp.facing : (Math.cos(p.angle) < -0.01 ? -1 : 1);
+    p.facing = Math.cos(p.angle) < -0.01 ? -1 : 1;
     p.grounded = false; p.coyoteTimer = 0; p.jumpBufferTimer = 0; p._prevJumpDown = false;
     p._stepDist = 0; p._prevGrounded = false; p._prevVy = 0; p._bobPhase = 0; p._bobAmp = 0; p._movingSide = false; p._squashX = 1; p._squashY = 1; p._lean = 0;
     p.ladderId = null; p._prevLadderKeyDown = false; p.ladderPromptInfo = null;
@@ -2312,7 +2300,7 @@ cancelSpawnPick() {
     p.activePromptObj = null; p.promptHoldTimer = 0;
     p.controlsEnabled = true; p.visible = true;
     p.gravity = null; p.jumpForce = null;
-    p.jumpMultiplier = (rp && Number.isFinite(rp.jumpMultiplier) && rp.jumpMultiplier > 0) ? rp.jumpMultiplier : 1;
+    p.jumpMultiplier = 1;
     p.stuckToId = null; p.stuckLockControls = false; p.stuckOffsetX = 0; p.stuckOffsetY = 0;
     p.highestY = p.y; p.wrapBounds = null;
     p.camFollow = true; p.camMode = 'normal';
@@ -2376,43 +2364,26 @@ cancelSpawnPick() {
     if (typeof CoalEvents !== 'undefined' && CoalEvents.reset) {
       CoalEvents.reset();
     }
-    if (resume) {
-      ScriptEngine.importSoloState?.(resume.engineState);
-      const resInv = Array.isArray(resume.inventory) ? resume.inventory.map(it => ({ ...it })) : [];
-      const resSlot = Number.isInteger(resume.activeSlotIdx) ? resume.activeSlotIdx : -1;
-      const eqIt = (resSlot >= 0 && resInv[resSlot]) ? resInv[resSlot] : null;
-      if (this.battery) {
-        this.battery.on = !!(eqIt && eqIt.on);
-        if (eqIt && typeof eqIt.charge === 'number') this.battery.shown = eqIt.charge;
-      }
-      if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startNetwork === 'function') {
-        Coop.startNetwork(this.play, opts.netTransport, opts.netMeta || {});
-      } else if (opts && opts.coop && typeof Coop !== 'undefined') {
-        Coop.start(this.play);
-      }
-      ScriptEngine.start({ preservedInventory: resInv, preservedActiveSlotIdx: resSlot, isResume: true });
-    } else {
-      ScriptEngine.resetPlaytestState?.();
-      if (typeof ScriptEngine !== 'undefined') {
-        ScriptEngine.runStats = { startedAt: Date.now(), interactions: 0 };
-      }
-      ScriptEngine.resetTweakGroupFlags?.();
-      ScriptEngine.resetRetroMinigameProgress?.();
-      ScriptEngine.resetGeneratorMinigameProgress?.();
-      if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startNetwork === 'function') {
-        Coop.startNetwork(this.play, opts.netTransport, opts.netMeta || {});
-      } else if (opts && opts.coop && typeof Coop !== 'undefined') {
-        Coop.start(this.play);
-      }
-      ScriptEngine.start();
+    ScriptEngine.resetPlaytestState?.();
+    if (typeof ScriptEngine !== 'undefined') {
+      ScriptEngine.runStats = { startedAt: Date.now(), interactions: 0 };
     }
+    ScriptEngine.resetTweakGroupFlags?.();
+    ScriptEngine.resetRetroMinigameProgress?.();
+    ScriptEngine.resetGeneratorMinigameProgress?.();
+    if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startNetwork === 'function') {
+      Coop.startNetwork(this.play, opts.netTransport, opts.netMeta || {});
+    } else if (opts && opts.coop && typeof Coop !== 'undefined') {
+      Coop.start(this.play);
+    }
+    ScriptEngine.start();
     if (typeof FX !== 'undefined') {
       if (FX._dirty || (FX._dirtyLights && FX._dirtyLights.size > 0)) FX._dirtyLightsImmediate = true;
     }
     this.invalidateScene();
 
     // Запуск красивого вступительного баннера (если не отключён instantTransition)
-    if (!resume && !lvl?.instantTransition) this.showLevelBanner(lvl.header || lvl.name, lvl.subtext || '');
+    if (!lvl?.instantTransition) this.showLevelBanner(lvl.header || lvl.name, lvl.subtext || '');
   },
 
   getStartLevelName() {
@@ -2443,9 +2414,6 @@ cancelSpawnPick() {
     if (typeof GameUI !== 'undefined' && GameUI.close) GameUI.close(true);
     if (typeof VFX !== 'undefined' && VFX.clear) VFX.clear();
     if (this._levelLastPlayerPos) this._levelLastPlayerPos.clear();
-    if (typeof Coop === 'undefined' || !Coop.active) {
-      try { window.StandaloneGame?.clearSoloSave?.(); } catch (_) {}
-    }
 
     // Восстанавливаем исходный снимок редактора, чтобы все изменённые объекты/двери/доски вернулись в начало
     if (this.playtestInitialSnapshot) {

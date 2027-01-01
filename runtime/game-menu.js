@@ -461,18 +461,8 @@
         this._dropdown.classList.add('hidden');
         this._root.querySelector('.gm-hamburger')?.classList.remove('active');
         const txtEl = exitConfirm.querySelector('.gm-ach-confirm-text');
-        const isStandaloneSolo = document.body.classList.contains('standalone-game-mode')
-          && !(typeof Coop !== 'undefined' && (Coop.active || Coop.netMode))
-          && typeof window.StandaloneGame?.saveBeforeExit === 'function';
         if (txtEl) {
-          if (isStandaloneSolo) {
-            const safe = window.StandaloneGame?.canSaveSoloNow?.();
-            txtEl.innerHTML = safe
-              ? 'Прогресс в соло <b>автоматически сохранится</b> — вы сможете продолжить с этого места. Выйти в меню?'
-              : 'Сейчас идёт кат-сцена, погоня или мини-игра — сохранится только <b>последняя безопасная точка</b>. Выйти в меню?';
-          } else {
-            txtEl.innerHTML = 'Внимание: текущий прогресс прохождения будет <b>утерян</b>! Вы уверены, что хотите выйти?';
-          }
+          txtEl.innerHTML = 'Внимание: текущий прогресс прохождения будет <b>утерян</b>! Вы уверены, что хотите выйти?';
         }
         exitConfirm.classList.remove('hidden');
       };
@@ -480,7 +470,6 @@
       exitConfirm.querySelector('.danger').onclick = () => {
         exitConfirm.classList.add('hidden');
         this.closeAll();
-        try { window.StandaloneGame?.saveBeforeExit?.(); } catch (_) {}
         if (typeof window.stopPlay === 'function') window.stopPlay();
       };
 
