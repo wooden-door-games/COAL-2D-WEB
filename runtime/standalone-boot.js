@@ -1018,7 +1018,6 @@
   }
 
   function showLobbyScreen(reasonMsg = '', isError = false) {
-    _soloSessionStartedAt = 0;
     document.body.classList.remove('playing');
     if (typeof GameMenu !== 'undefined' && GameMenu.onPlayStop) {
       try { GameMenu.onPlayStop(); } catch (_) {}
@@ -1026,7 +1025,6 @@
     const el = ensureLobbyDom();
     el.classList.remove('hidden');
     setSubpanelOpen(false);
-    _syncSoloSaveBadge();
     if (reasonMsg) showBanner(reasonMsg, isError);
     if (typeof Viewport !== 'undefined' && Viewport.render) {
       try { Viewport.resize?.(); Viewport.render(); } catch (_) {}
@@ -1036,7 +1034,6 @@
 
   function hideLobbyScreen() {
     closeDonateModal();
-    closeContinueModal();
     setSubpanelOpen(false);
     if (_lobbyEl) _lobbyEl.classList.add('hidden');
     showBanner('', false);
@@ -1377,7 +1374,6 @@
         Level._objMapLen = -1;
         if (typeof Level.migrate === 'function') Level.migrate();
         if (typeof Level._bindLevelAccessors === 'function') Level._bindLevelAccessors();
-        _capturePristineLevelsIndex();
         switchToStartLevel();
       }
 

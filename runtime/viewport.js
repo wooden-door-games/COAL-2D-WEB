@@ -2218,9 +2218,6 @@ transition: {
     } else {
       this.banner.active = false;
     }
-    if (typeof Coop === 'undefined' || !Coop.active) {
-      try { window.StandaloneGame?.scheduleSoloSave?.(350); } catch (_) {}
-    }
     return switched;
   },
 
