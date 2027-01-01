@@ -9675,7 +9675,10 @@ cancelSpawnPick() {
     }
     const span = this._getOneWayTopSpan(o);
     if (span && wx >= span.left - 0.5 && wx <= span.right + 0.5) {
-      if (prevWy <= span.top + 7.5 && wy >= span.top - 0.5 && wy <= span.top + 11.0) {
+      const isPlank = t === 'fragilePlank';
+      const prevTol = isPlank ? 14.0 : 7.5;
+      const curTol = isPlank ? Math.max(16.0, Math.abs(o.h || 14) + 2.0) : 11.0;
+      if (prevWy <= span.top + prevTol && wy >= span.top - 0.5 && wy <= span.top + curTol) {
         const pen = Math.max(0.1, wy - span.top);
         return { x: 0, y: -pen, nx: 0, ny: -1 };
       }
@@ -9721,42 +9724,55 @@ cancelSpawnPick() {
           let px = tmpPush.x, py = tmpPush.y;
           let pen = Math.hypot(px, py);
           if (pen > 1e-4 && Math.abs(px) < 0.1 && Math.abs(py) > 1e-4) {
-            // Prevent vertical wall seams / stacked wall T-junctions across objects or tile grids from generating vertical ratcheting
-            const checkOff = py < 0 ? -Math.max(2.5, Math.abs(py) + 1.5) : Math.max(2.5, Math.abs(py) + 1.5);
-            let seamBlocked = false;
-            for (let si = 0; si < candidates.length; si++) {
-              const sc2 = candidates[si];
-              if (sc2.isOneWay) continue;
-              const hitSeam = sc2.isBuild
-                ? this._testSolidBuildBox(sc2.obj, wx, wy + checkOff, 0.2, 0.2, null)
-                : this._testSolidObjectBox(sc2.obj, wx, wy + checkOff, 0.2, 0.2, null);
-              if (hitSeam) { seamBlocked = true; break; }
-            }
-            if (seamBlocked) {
-              const dirPref = spr.x < wx ? -1 : (spr.x > wx ? 1 : (wx > prevWx ? -1 : 1));
-              let resolvedX = 0;
-              for (let sd = 1; sd <= 10; sd += 1.5) {
-                const hitPref = cand.isBuild
-                  ? this._testSolidBuildBox(o, wx + dirPref * sd, wy, 0.2, 0.2, null)
-                  : this._testSolidObjectBox(o, wx + dirPref * sd, wy, 0.2, 0.2, null);
-                if (!hitPref) { resolvedX = dirPref * sd; break; }
-                const hitOpp = cand.isBuild
-                  ? this._testSolidBuildBox(o, wx - dirPref * sd, wy, 0.2, 0.2, null)
-                  : this._testSolidObjectBox(o, wx - dirPref * sd, wy, 0.2, 0.2, null);
-                if (!hitOpp) { resolvedX = -dirPref * sd; break; }
-              }
-              px = resolvedX !== 0 ? resolvedX : (dirPref * 1.0);
-              py = 0;
-              pen = Math.abs(px);
-            } else if (stepVy > 35 && py > 0 && dwy > 0.15) {
-              // Only flip downward midpoint overshoot on genuinely paper-thin floors when previous position was strictly outside
-              const hitPrev = cand.isBuild
-                ? (this._testSolidBuildBox(o, prevWx, prevWy, 0.25, 0.25, null) || this._testSolidBuildBox(o, wx, prevWy, 0.25, 0.25, null))
-                : (this._testSolidObjectBox(o, prevWx, prevWy, 0.25, 0.25, null) || this._testSolidObjectBox(o, wx, prevWy, 0.25, 0.25, null));
-              if (!hitPrev) {
+            const isPlank = o.type === 'fragilePlank';
+            if (isPlank) {
+              // Never convert thin fragile plank upward support into a horizontal wall-seam kick,
+              // and never push a sprite downward through an intact plank while its center is above the plank bottom.
+              const phh = Math.abs(o.h || 0) * 0.5;
+              const plankTop = o.y - phh;
+              if (py > 0 && spr.y < o.y + phh && Math.abs(o.rotation || 0) <= 2) {
                 px = 0;
-                py = -Math.max(0.6, dwy + 0.35);
+                py = -Math.max(0.5, wy - plankTop);
                 pen = Math.abs(py);
+              }
+            } else {
+              // Prevent vertical wall seams / stacked wall T-junctions across objects or tile grids from generating vertical ratcheting
+              const checkOff = py < 0 ? -Math.max(2.5, Math.abs(py) + 1.5) : Math.max(2.5, Math.abs(py) + 1.5);
+              let seamBlocked = false;
+              for (let si = 0; si < candidates.length; si++) {
+                const sc2 = candidates[si];
+                if (sc2.isOneWay) continue;
+                const hitSeam = sc2.isBuild
+                  ? this._testSolidBuildBox(sc2.obj, wx, wy + checkOff, 0.2, 0.2, null)
+                  : this._testSolidObjectBox(sc2.obj, wx, wy + checkOff, 0.2, 0.2, null);
+                if (hitSeam) { seamBlocked = true; break; }
+              }
+              if (seamBlocked) {
+                const dirPref = spr.x < wx ? -1 : (spr.x > wx ? 1 : (wx > prevWx ? -1 : 1));
+                let resolvedX = 0;
+                for (let sd = 1; sd <= 10; sd += 1.5) {
+                  const hitPref = cand.isBuild
+                    ? this._testSolidBuildBox(o, wx + dirPref * sd, wy, 0.2, 0.2, null)
+                    : this._testSolidObjectBox(o, wx + dirPref * sd, wy, 0.2, 0.2, null);
+                  if (!hitPref) { resolvedX = dirPref * sd; break; }
+                  const hitOpp = cand.isBuild
+                    ? this._testSolidBuildBox(o, wx - dirPref * sd, wy, 0.2, 0.2, null)
+                    : this._testSolidObjectBox(o, wx - dirPref * sd, wy, 0.2, 0.2, null);
+                  if (!hitOpp) { resolvedX = -dirPref * sd; break; }
+                }
+                px = resolvedX !== 0 ? resolvedX : (dirPref * 1.0);
+                py = 0;
+                pen = Math.abs(px);
+              } else if (stepVy > 35 && py > 0 && dwy > 0.15) {
+                // Only flip downward midpoint overshoot on genuinely paper-thin floors when previous position was strictly outside
+                const hitPrev = cand.isBuild
+                  ? (this._testSolidBuildBox(o, prevWx, prevWy, 0.25, 0.25, null) || this._testSolidBuildBox(o, wx, prevWy, 0.25, 0.25, null))
+                  : (this._testSolidObjectBox(o, prevWx, prevWy, 0.25, 0.25, null) || this._testSolidObjectBox(o, wx, prevWy, 0.25, 0.25, null));
+                if (!hitPrev) {
+                  px = 0;
+                  py = -Math.max(0.6, dwy + 0.35);
+                  pen = Math.abs(py);
+                }
               }
             }
           }
@@ -9971,7 +9987,14 @@ cancelSpawnPick() {
               ? this._testSolidBuildBox(cand.obj, spr.x, spr.y, coreHw, coreHh, corePush)
               : this._testSolidObjectBox(cand.obj, spr.x, spr.y, coreHw, coreHh, corePush);
             if (cHit) {
-              if (Math.abs(corePush.x) < 0.1 && Math.abs(corePush.y) > 1e-4) {
+              if (cand.obj.type === 'fragilePlank') {
+                // Never eject a physics prop downward through an intact plank while its center started above the plank
+                if (corePush.y > 0 && prevSubY < cand.obj.y && Math.abs(cand.obj.rotation || 0) <= 2) {
+                  const plankTop = cand.obj.y - Math.abs(cand.obj.h || 0) * 0.5;
+                  corePush.x = 0;
+                  corePush.y = -Math.max(0.5, (spr.y + coreHh) - plankTop);
+                }
+              } else if (Math.abs(corePush.x) < 0.1 && Math.abs(corePush.y) > 1e-4) {
                 const cOff = corePush.y < 0 ? -Math.max(3.0, coreHh + 2.0) : Math.max(3.0, coreHh + 2.0);
                 const seamBlocked = cand.isBuild
                   ? this._testSolidBuildBox(cand.obj, spr.x, spr.y + cOff, coreHw * 0.8, 0.5, null)
@@ -9987,6 +10010,40 @@ cancelSpawnPick() {
               else if (corePush.y > 0.5 && vy < 0) vy = 0;
               if (corePush.x < -0.5 && vx > 0) vx = 0;
               else if (corePush.x > 0.5 && vx < 0) vx = 0;
+            }
+          }
+
+          // Continuous intact fragilePlank top-surface guard: keeps tilted/heavy physics objects
+          // cleanly supported on top of thin planks whenever their center is above the plank top.
+          const curSb = this._objWorldAABB(spr);
+          for (let ci = 0; ci < candidates.length; ci++) {
+            const cand = candidates[ci];
+            const plank = cand.obj;
+            if (plank.type !== 'fragilePlank' || plank._broken || Math.abs(plank.rotation || 0) > 2) continue;
+            if (cand.isOneWay && vy < -25) continue;
+            const pb = this._objWorldAABB(plank);
+            const ovL = Math.max(curSb.left, pb.left);
+            const ovR = Math.min(curSb.right, pb.right);
+            const ovX = ovR - ovL;
+            const minOv = Math.min(4.0, pb.hw * 0.5, curSb.hw * 0.5);
+            if (ovX >= Math.max(1.5, minOv) && prevSubY < pb.top && curSb.bottom > pb.top + 0.02) {
+              const lift = curSb.bottom - pb.top;
+              spr.y -= lift;
+              curSb.top -= lift;
+              curSb.bottom -= lift;
+              if (vy > 0) vy = 0;
+              anyGroundContact = true;
+              groundCount += 2;
+              avgNy += -2;
+              stepSupportObj = plank;
+              stepSupportOnPlank = true;
+              const rL = ovL - spr.x;
+              const rR = ovR - spr.x;
+              if (rL < minSupRx) minSupRx = rL;
+              if (rR > maxSupRx) maxSupRx = rR;
+              if (!wasGrounded && preSubVy > strongestImpactVy) {
+                strongestImpactVy = preSubVy;
+              }
             }
           }
 

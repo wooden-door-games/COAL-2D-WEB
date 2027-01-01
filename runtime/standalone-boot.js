@@ -694,6 +694,130 @@
     document.body.appendChild(backdrop);
   }
 
+  function getStartLevelId() {
+    if (typeof Level === 'undefined' || !Level.data || !Level.data.levels) return null;
+    const lvls = Level.data.levels;
+    if (Level.data.startLevelId && lvls[Level.data.startLevelId]) return Level.data.startLevelId;
+    const startName = (typeof Viewport !== 'undefined' && Viewport.getStartLevelName) ? Viewport.getStartLevelName() : null;
+    if (startName) {
+      if (lvls[startName]) return startName;
+      const lower = String(startName).toLowerCase();
+      const found = Object.values(lvls).find(l => l && String(l.name || '').toLowerCase() === lower);
+      if (found) return found.id;
+    }
+    return Level.data.currentLevelId && lvls[Level.data.currentLevelId] ? Level.data.currentLevelId : (Object.keys(lvls)[0] || null);
+  }
+
+  function getUnlockedLevels() {
+    if (typeof Level === 'undefined' || !Level.data || !Level.data.levels) return [];
+    if (typeof GameAchievements === 'undefined' || typeof GameAchievements.has !== 'function') return [];
+    try { GameAchievements._syncFromStorage?.(); } catch (_) {}
+    const lvls = Level.data.levels;
+    const startId = getStartLevelId();
+    const achs = Array.isArray(Level.data.achievements) ? Level.data.achievements : [];
+    const byLvl = new Map();
+    for (let i = 0; i < achs.length; i++) {
+      const ach = achs[i];
+      if (!ach || !ach.id || !ach.unlockLevelId) continue;
+      const lvlId = ach.unlockLevelId;
+      if (lvlId === startId || !lvls[lvlId] || byLvl.has(lvlId)) continue;
+      if (GameAchievements.has(ach.id, 'solo')) {
+        byLvl.set(lvlId, String(ach.name || ach.id).trim());
+      }
+    }
+    const out = [];
+    Object.keys(lvls).forEach(lvlId => {
+      if (byLvl.has(lvlId)) {
+        const l = lvls[lvlId];
+        out.push({
+          levelId: lvlId,
+          levelName: String(l?.name || lvlId).trim() || lvlId,
+          achName: byLvl.get(lvlId)
+        });
+      }
+    });
+    return out;
+  }
+
+  function renderLevelsTab() {
+    if (!_lobbyEl) return;
+    const tabLevels = _lobbyEl.querySelector('#sg-tab-levels');
+    if (!tabLevels) return;
+    tabLevels.innerHTML = '';
+
+    const note = document.createElement('div');
+    note.className = 'sg-levels-note';
+    note.textContent = 'Доступные уровни открываются за полученные достижения (только соло).';
+    tabLevels.appendChild(note);
+
+    const startId = getStartLevelId();
+    const startLvl = (startId && typeof Level !== 'undefined') ? Level.data?.levels?.[startId] : null;
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'sg-btn sg-btn-primary';
+    const startLeft = document.createElement('span');
+    startLeft.className = 'sg-btn-row';
+    const startDot = document.createElement('span');
+    startDot.className = 'sg-dot sg-dot-blue';
+    const startTxt = document.createElement('span');
+    startTxt.textContent = startLvl?.name ? `С начала (${startLvl.name})` : 'С начала';
+    startLeft.append(startDot, startTxt);
+    const startTag = document.createElement('span');
+    startTag.className = 'sg-beta-tag';
+    startTag.textContent = 'СТАРТ';
+    startBtn.append(startLeft, startTag);
+    startBtn.onclick = () => {
+      showBanner('', false);
+      launchSolo(startId);
+    };
+    tabLevels.appendChild(startBtn);
+
+    const unlocked = getUnlockedLevels();
+    unlocked.forEach(item => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sg-btn sg-lvl-btn';
+      const left = document.createElement('span');
+      left.className = 'sg-btn-row';
+      const dot = document.createElement('span');
+      dot.className = 'sg-dot sg-dot-gold';
+      const col = document.createElement('span');
+      col.className = 'sg-lvl-col';
+      const title = document.createElement('span');
+      title.className = 'sg-lvl-name';
+      title.textContent = item.levelName;
+      const sub = document.createElement('span');
+      sub.className = 'sg-lvl-sub';
+      sub.textContent = `За достижение: ${item.achName}`;
+      col.append(title, sub);
+      left.append(dot, col);
+      b.appendChild(left);
+      b.onclick = () => {
+        showBanner('', false);
+        launchSolo(item.levelId);
+      };
+      tabLevels.appendChild(b);
+    });
+  }
+
+  function refreshLevelSelectUI() {
+    if (!_lobbyEl) return;
+    const unlocked = getUnlockedLevels();
+    const btnLevels = _lobbyEl.querySelector('#sg-btn-levels');
+    if (btnLevels) {
+      btnLevels.classList.toggle('hidden', unlocked.length === 0);
+      const tag = btnLevels.querySelector('.sg-beta-tag');
+      if (tag) tag.textContent = `${unlocked.length}`;
+    }
+    if (_menuView === 'levels') {
+      if (unlocked.length === 0) {
+        setMenuView('main', 'none');
+      } else {
+        renderLevelsTab();
+      }
+    }
+  }
+
   function setMenuView(view, role = 'none') {
     _menuView = view;
     if (role !== undefined) _coopRole = role;
@@ -702,16 +826,22 @@
     const backBtn = _lobbyEl.querySelector('#sg-back-btn');
     const mainTab = _lobbyEl.querySelector('#sg-tab-main');
     const coopTab = _lobbyEl.querySelector('#sg-tab-coop');
+    const levelsTab = _lobbyEl.querySelector('#sg-tab-levels');
     const btnRolePlayer = _lobbyEl.querySelector('#sg-role-player');
     const btnRoleHost = _lobbyEl.querySelector('#sg-role-host');
     const subPlayer = _lobbyEl.querySelector('#sg-sub-player');
     const subHost = _lobbyEl.querySelector('#sg-sub-host');
 
     const isCoop = _menuView === 'coop';
-    if (headTitle) headTitle.textContent = isCoop ? 'МУЛЬТИПЛЕЕР (BETA)' : 'ГЛАВНОЕ МЕНЮ';
-    if (backBtn) backBtn.classList.toggle('hidden', !isCoop);
-    if (mainTab) mainTab.classList.toggle('hidden', isCoop);
+    const isLevels = _menuView === 'levels';
+    if (headTitle) {
+      headTitle.textContent = isCoop ? 'МУЛЬТИПЛЕЕР (BETA)' : (isLevels ? 'ВЫБОР УРОВНЯ' : 'ГЛАВНОЕ МЕНЮ');
+    }
+    if (backBtn) backBtn.classList.toggle('hidden', !isCoop && !isLevels);
+    if (mainTab) mainTab.classList.toggle('hidden', isCoop || isLevels);
     if (coopTab) coopTab.classList.toggle('hidden', !isCoop);
+    if (levelsTab) levelsTab.classList.toggle('hidden', !isLevels);
+    if (isLevels) renderLevelsTab();
 
     if (btnRolePlayer) btnRolePlayer.classList.toggle('is-selected', _coopRole === 'player');
     if (btnRoleHost) btnRoleHost.classList.toggle('is-selected', _coopRole === 'host');
@@ -828,6 +958,14 @@
     }, { primary: true });
     btnSolo.id = 'sg-btn-solo';
     tabMain.appendChild(btnSolo);
+
+    const btnLevels = makeMenuBtn('Выбор уровня', 'sg-dot-gold', () => {
+      showBanner('', false);
+      setMenuView('levels', 'none');
+    }, { tag: '0' });
+    btnLevels.id = 'sg-btn-levels';
+    btnLevels.classList.add('hidden');
+    tabMain.appendChild(btnLevels);
 
     const canCoop = !!(_config.allowCoop && typeof window.NetCoop !== 'undefined');
     if (canCoop) {
@@ -979,12 +1117,17 @@
       }
     }
 
-    cardBody.append(banner, tabMain, tabCoop);
+    const tabLevels = document.createElement('div');
+    tabLevels.id = 'sg-tab-levels';
+    tabLevels.className = 'sg-menu-list hidden';
+
+    cardBody.append(banner, tabMain, tabLevels, tabCoop);
     card.append(cardHead, cardBody);
     shell.append(logoWrap, card);
     el.append(orbs, veil, shell);
     (document.getElementById('viewport-wrap') || document.body).appendChild(el);
     _lobbyEl = el;
+    refreshLevelSelectUI();
     setMenuView(_menuView, _coopRole);
     return el;
   }
@@ -1023,6 +1166,7 @@
       try { GameMenu.onPlayStop(); } catch (_) {}
     }
     const el = ensureLobbyDom();
+    refreshLevelSelectUI();
     el.classList.remove('hidden');
     setSubpanelOpen(false);
     if (reasonMsg) showBanner(reasonMsg, isError);
@@ -1073,9 +1217,14 @@
     }
   }
 
-  function launchSolo() {
+  function launchSolo(targetLevelId = null) {
     unlockMobileAudio();
     restorePristineLevelData();
+    if (targetLevelId && typeof Level !== 'undefined' && Level.data?.levels?.[targetLevelId] && typeof Level.switchLevel === 'function') {
+      Level.switchLevel(targetLevelId, { savePrev: false, restoreCam: false });
+    } else {
+      switchToStartLevel();
+    }
     hideLobbyScreen();
     document.body.classList.add('playing');
     try { document.activeElement?.blur?.(); } catch (_) {}

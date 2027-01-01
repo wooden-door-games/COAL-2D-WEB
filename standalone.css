@@ -869,3 +869,37 @@ body.standalone-game-mode:not(.playing) #gm-root.gm-root.gm-lobby-panel .gm-pane
   color: #64748b;
   padding: 4px 2px;
 }
+
+/* Unlocked Level Select (Solo) */
+.sg-levels-note {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #94a3b8;
+  padding: 2px 2px 4px;
+}
+.sg-lvl-btn {
+  padding: 9px 12px;
+}
+.sg-lvl-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sg-lvl-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f1f5f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sg-lvl-sub {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #facc15;
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

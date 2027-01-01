@@ -137,7 +137,8 @@ const Level = {
       id: rawId,
       name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : `Achievement ${n}`,
       description: typeof opts.description === 'string' ? opts.description : '',
-      iconDataUrl: typeof opts.iconDataUrl === 'string' ? opts.iconDataUrl : ''
+      iconDataUrl: typeof opts.iconDataUrl === 'string' ? opts.iconDataUrl : '',
+      unlockLevelId: (typeof opts.unlockLevelId === 'string' && opts.unlockLevelId.trim()) ? opts.unlockLevelId.trim() : null
     };
     this.data.achievements.push(ach);
     return ach;
@@ -176,6 +177,11 @@ const Level = {
     }
     if (this.data.startLevelId === levelId) {
       this.data.startLevelId = remainingId;
+    }
+    if (Array.isArray(this.data.achievements)) {
+      this.data.achievements.forEach(a => {
+        if (a && a.unlockLevelId === levelId) a.unlockLevelId = null;
+      });
     }
     return true;
   },
@@ -1621,7 +1627,8 @@ const Level = {
       id: (typeof a.id === 'string' && a.id.trim()) ? a.id.trim() : `ach_${idx + 1}`,
       name: (typeof a.name === 'string' && a.name.trim()) ? a.name.trim() : `Achievement ${idx + 1}`,
       description: typeof a.description === 'string' ? a.description : '',
-      iconDataUrl: typeof a.iconDataUrl === 'string' ? a.iconDataUrl : ''
+      iconDataUrl: typeof a.iconDataUrl === 'string' ? a.iconDataUrl : '',
+      unlockLevelId: (typeof a.unlockLevelId === 'string' && a.unlockLevelId.trim()) ? a.unlockLevelId.trim() : null
     }));
     if (!d.achievementsSettings || typeof d.achievementsSettings !== 'object') {
       d.achievementsSettings = { toastSoundId: null, toastSoundVolume: 0.9 };
