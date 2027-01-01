@@ -4096,7 +4096,7 @@ cancelSpawnPick() {
   },
 
   drawFlashlight(c, zoom, cx, cy) {
-    const beams = this.allFlashlightBeams();
+    const beams = this._frameBeams || this.allFlashlightBeams();
     if (!beams.length) return;
     c.save(); c.setTransform(1, 0, 0, 1, 0, 0);
     c.translate(this.cv.width / 2, this.cv.height / 2); c.scale(zoom, zoom); c.translate(-cx, -cy);
@@ -6665,8 +6665,8 @@ cancelSpawnPick() {
       const isMobileMem = !!(this._isTouchDevice && this._isTouchDevice());
       const maxDim = isMobileMem ? 1536 : 4096;
       let tierScale = hasSmooth
-        ? (isMobileMem ? (zoom <= 1.2 ? 1 : 2) : (zoom <= 1.5 ? 2 : (zoom <= 3.5 ? 4 : (zoom <= 7.5 ? 8 : 16))))
-        : (isMobileMem ? Math.min(2, baseTierScale) : baseTierScale);
+        ? (isMobileMem ? (zoom <= 1.2 ? 1 : 2) : (zoom <= 1.5 ? 2 : 4))
+        : (isMobileMem ? Math.min(2, baseTierScale) : Math.min(4, baseTierScale));
       if (gfxScale < 0.6) tierScale = 1;
       else if (gfxScale < 0.9 && tierScale > 2) tierScale = 2;
       while (tierScale > 1 && (Math.max(bwW, bwH) * tierScale > maxDim || (bwW * tierScale) * (bwH * tierScale) > (isMobileMem ? 2097152 : 16777216))) {
@@ -6742,7 +6742,7 @@ cancelSpawnPick() {
           cx.restore();
 
           if (!entry) {
-            const maxChunks = isMobileMem ? 56 : 384;
+            const maxChunks = isMobileMem ? 48 : 128;
             while (this._chunkBitmaps.size >= maxChunks) {
               const oldestKey = this._chunkBitmaps.keys().next().value;
               const oldest = this._chunkBitmaps.get(oldestKey);
@@ -7013,6 +7013,7 @@ cancelSpawnPick() {
       return;
     }
     this._chunkBuildsThisFrame = 0;
+    this._frameBeams = null;
     this._frameRenderStartMs = performance.now();
     this._drawCalls = 0;
     this._syncDrawCallHook();

@@ -1391,17 +1391,17 @@ const FX = {
       const x = n.getContext('2d');
       const id = x.createImageData(128, 128);
       for (let i = 0; i < id.data.length; i += 4) {
-        const val = Math.random() * 255;
-        id.data[i] = id.data[i + 1] = id.data[i + 2] = val;
-        id.data[i + 3] = 255;
+        const bright = Math.random() > 0.5 ? 255 : 0;
+        id.data[i] = id.data[i + 1] = id.data[i + 2] = bright;
+        id.data[i + 3] = (Math.random() * 140) | 0;
       }
       x.putImageData(id, 0, 0);
       this.noisePattern = c.createPattern(n, 'repeat');
     }
     c.save();
     c.setTransform(1, 0, 0, 1, 0, 0);
-    c.globalCompositeOperation = 'overlay';
-    c.globalAlpha = Math.min(0.35, amount);
+    c.globalCompositeOperation = 'source-over';
+    c.globalAlpha = Math.min(0.22, amount * 0.55);
     c.translate((Math.random() * 128) | 0, (Math.random() * 128) | 0);
     c.fillStyle = this.noisePattern;
     c.fillRect(-128, -128, cv.width + 128, cv.height + 128);
@@ -1450,6 +1450,7 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
   }
 
   const beams = (this.allFlashlightBeams && this.allFlashlightBeams()) || (this.flashlightBeam && this.flashlightBeam() ? [this.flashlightBeam()] : []);
+  this._frameBeams = beams;
   const gfx = (typeof GameMenu !== 'undefined' && typeof GameMenu.getGraphicsSettings === 'function')
     ? GameMenu.getGraphicsSettings()
     : null;

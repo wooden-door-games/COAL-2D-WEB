@@ -1125,20 +1125,25 @@
       this.srcCanvas = srcCanvas;
       this.gl = null;
       this.ok = false;
+      this._texW = 0;
+      this._texH = 0;
+      this._vpW = 0;
+      this._vpH = 0;
       this._initGL();
     }
 
     _initGL() {
       try {
-        const gl = this.canvas.getContext('webgl', { alpha: false, antialias: false })
-          || this.canvas.getContext('experimental-webgl', { alpha: false, antialias: false });
+        const opts = { alpha: false, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false };
+        const gl = this.canvas.getContext('webgl', opts)
+          || this.canvas.getContext('experimental-webgl', opts);
         if (!gl) return;
 
         const vsSrc = `
           attribute vec2 a_pos;
           varying vec2 v_uv;
           void main() {
-            v_uv = a_pos * 0.5 + 0.5;
+            v_uv = vec2(a_pos.x * 0.5 + 0.5, 0.5 - a_pos.y * 0.5);
             gl_Position = vec4(a_pos, 0.0, 1.0);
           }
         `;
@@ -1147,6 +1152,7 @@
           uniform sampler2D u_tex;
           uniform float u_time;
           uniform float u_glitch;
+          uniform float u_fast;
           varying vec2 v_uv;
 
           vec2 warpUv(vec2 uv) {
@@ -1156,8 +1162,10 @@
             return c * 0.5 + 0.5;
           }
 
-          float hash(vec2 p) {
-            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+          float hash12(vec2 p) {
+            vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+            p3 += dot(p3, p3.yzx + 33.33);
+            return fract((p3.x + p3.y) * p3.z);
           }
 
           void main() {
@@ -1171,25 +1179,40 @@
             vec2 center = uv - 0.5;
             float rad2 = dot(center, center);
 
-            float jitter = (hash(vec2(floor(uv.y * 120.0), floor(u_time * 24.0))) - 0.5) * u_glitch * 0.018;
-            vec2 caShift = center * (0.003 + rad2 * 0.024) + vec2(jitter, 0.0);
+            vec3 col;
+            if (u_fast > 0.5) {
+              col = texture2D(u_tex, uv).rgb;
+              col = col * 0.92 + vec3(0.012, 0.015, 0.013);
+              float scan = fract(uv.y * 240.0);
+              col *= scan < 0.5 ? 0.90 : 1.0;
+              float vig = smoothstep(0.76, 0.20, rad2);
+              col *= 0.48 + 0.52 * vig;
+              gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+              return;
+            }
+
+            float jitter = 0.0;
+            if (u_glitch > 0.001) {
+              jitter = (hash12(vec2(floor(uv.y * 120.0), floor(u_time * 24.0))) - 0.5) * u_glitch * 0.018;
+            }
+            vec2 caShift = center * (0.003 + rad2 * 0.022) + vec2(jitter, 0.0);
 
             float r = texture2D(u_tex, clamp(uv + caShift, 0.0, 1.0)).r;
-            float g = texture2D(u_tex, clamp(uv, 0.0, 1.0)).g;
+            float g = texture2D(u_tex, uv).g;
             float b = texture2D(u_tex, clamp(uv - caShift, 0.0, 1.0)).b;
-            vec3 col = vec3(r, g, b);
+            col = vec3(r, g, b);
 
             col = col * 0.90 + vec3(0.013, 0.016, 0.014);
 
-            float scan = sin(uv.y * 480.0 * 3.14159) * 0.5 + 0.5;
-            col *= 0.84 + 0.16 * scan;
+            float scan = abs(fract(uv.y * 240.0) - 0.5) * 2.0;
+            col *= 0.85 + 0.15 * scan;
 
             float bandPos = fract(u_time * 0.14);
-            float bandDist = abs(uv.y - bandPos);
-            float humBand = exp(-bandDist * bandDist * 140.0);
-            col += vec3(0.038, 0.052, 0.042) * humBand;
+            float bandDist = uv.y - bandPos;
+            float humBand = max(0.0, 1.0 - bandDist * bandDist * 90.0);
+            col += vec3(0.032, 0.044, 0.036) * humBand;
 
-            float noise = (hash(uv * 512.0 + u_time * 17.0) - 0.5) * 0.035;
+            float noise = (hash12(uv * 256.0 + u_time * 17.0) - 0.5) * 0.028;
             col += noise;
 
             float vig = smoothstep(0.72, 0.22, rad2);
@@ -1197,8 +1220,9 @@
                                * smoothstep(0.0, 0.035, uv.y) * smoothstep(0.0, 0.035, 1.0 - uv.y);
             col *= (0.36 + 0.64 * vig) * (0.48 + 0.52 * cornerShadow);
 
-            float glare = exp(-dot(uv - vec2(0.24, 0.18), uv - vec2(0.24, 0.18)) * 7.5);
-            col += vec3(0.028, 0.034, 0.032) * glare;
+            vec2 gv = uv - vec2(0.24, 0.18);
+            float glare = max(0.0, 1.0 - dot(gv, gv) * 5.2);
+            col += vec3(0.024, 0.030, 0.028) * (glare * glare);
 
             gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
           }
@@ -1233,6 +1257,7 @@
 
         const tex = gl.createTexture();
         gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -1243,6 +1268,7 @@
         this.tex = tex;
         this.uTime = gl.getUniformLocation(prog, 'u_time');
         this.uGlitch = gl.getUniformLocation(prog, 'u_glitch');
+        this.uFast = gl.getUniformLocation(prog, 'u_fast');
         this.ok = true;
       } catch (_) {
         this.ok = false;
@@ -1251,17 +1277,37 @@
 
     present(timeSec, glitchAmount) {
       if (!this.ok || !this.gl) {
-        const ctx2 = this.canvas.getContext('2d');
-        if (ctx2) ctx2.drawImage(this.srcCanvas, 0, 0);
+        if (!this._fallbackCtx && !this.gl) {
+          this._fallbackCtx = this.canvas.getContext('2d', { alpha: false });
+        }
+        if (this._fallbackCtx) this._fallbackCtx.drawImage(this.srcCanvas, 0, 0);
         return;
       }
       const gl = this.gl;
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      const cw = this.canvas.width;
+      const ch = this.canvas.height;
+      if (this._vpW !== cw || this._vpH !== ch) {
+        gl.viewport(0, 0, cw, ch);
+        this._vpW = cw;
+        this._vpH = ch;
+      }
       gl.bindTexture(gl.TEXTURE_2D, this.tex);
-      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.srcCanvas);
+      const sw = this.srcCanvas.width;
+      const sh = this.srcCanvas.height;
+      if (this._texW !== sw || this._texH !== sh) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this.srcCanvas);
+        this._texW = sw;
+        this._texH = sh;
+      } else {
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.srcCanvas);
+      }
+      const gfx = (typeof GameMenu !== 'undefined' && typeof GameMenu.getGraphicsSettings === 'function')
+        ? GameMenu.getGraphicsSettings()
+        : null;
+      const fastMode = (gfx && (gfx.postFx === false || gfx.preset === 'low')) ? 1.0 : 0.0;
       gl.uniform1f(this.uTime, timeSec);
       gl.uniform1f(this.uGlitch, glitchAmount);
+      gl.uniform1f(this.uFast, fastMode);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
   }
@@ -1380,7 +1426,7 @@
       this.srcCanvas = document.createElement('canvas');
       this.srcCanvas.width = VIEW_W;
       this.srcCanvas.height = VIEW_H;
-      this.ctx = this.srcCanvas.getContext('2d');
+      this.ctx = this.srcCanvas.getContext('2d', { alpha: false });
       this.ctx.imageSmoothingEnabled = false;
 
       this.crtRenderer = new CrtGlRenderer(this.glCanvas, this.srcCanvas);
@@ -3370,6 +3416,10 @@
       const cEnd = Math.min(this.lvl.cols - 1, Math.ceil((this.cameraX + VIEW_W) / TILE) + 1);
       const rStart = Math.max(0, Math.floor(this.cameraY / TILE) - 1);
       const rEnd = Math.min(this.lvl.rows - 1, Math.ceil((this.cameraY + VIEW_H) / TILE) + 1);
+      const vMinX = this.cameraX - 64;
+      const vMaxX = this.cameraX + VIEW_W + 64;
+      const vMinY = this.cameraY - 64;
+      const vMaxY = this.cameraY + VIEW_H + 64;
 
       // Tiles
       for (let r = rStart; r <= rEnd; r++) {
@@ -3475,8 +3525,10 @@
 
       // Wind Fans (riveted duct housing + 3-frame animated rotor + tapered airflow)
       for (const fn of this.lvl.fans) {
-        if (this._revealState(fn.tx, fn.ty) === 0) continue;
         const fx = fn.tx * TILE, fy = fn.ty * TILE;
+        const streamPad = (fn.range || 3) * TILE + TILE;
+        if (fx + streamPad < vMinX || fx - streamPad > vMaxX || fy + streamPad < vMinY || fy - streamPad > vMaxY) continue;
+        if (this._revealState(fn.tx, fn.ty) === 0) continue;
         const frame = Math.floor(timeSec * 14) % 3;
         const bladeCol = frame === 0 ? '#7dd3fc' : frame === 1 ? '#38bdf8' : '#e0f2fe';
         if (fn.dir === 'up' || fn.dir === 'down') {
@@ -3547,11 +3599,12 @@
 
       // Jump Pads (bolted steel base + flexing spring coils + glowing phosphor cap)
       for (const jp of this.lvl.jumpPads) {
-        if (this._revealState(jp.tx, jp.ty) === 0) continue;
         const jx = jp.tx * TILE + 2;
         const jw = jp.tw * TILE - 4;
-        const lift = Math.round(jp.bounceAnim * 6);
         const jy = (jp.ty + 1) * TILE;
+        if (jx + jw < vMinX || jx > vMaxX || jy < vMinY || jy - TILE > vMaxY) continue;
+        if (this._revealState(jp.tx, jp.ty) === 0) continue;
+        const lift = Math.round(jp.bounceAnim * 6);
         const capY = jy - 11 - lift;
         // Flexing spring struts
         const strutLeft = jx + 5;
@@ -3570,10 +3623,9 @@
         c.fillRect(jx + 1, jy - 4, 2, 2);
         c.fillRect(jx + jw - 3, jy - 4, 2, 2);
         // Phosphor emerald launch cap (notched corners)
-        c.save();
         if (jp.bounceAnim > 0.05) {
-          c.shadowColor = '#34d399';
-          c.shadowBlur = 10;
+          c.fillStyle = 'rgba(52, 211, 153, 0.28)';
+          c.fillRect(jx - 3, capY - 3, jw + 6, 11);
         }
         c.fillStyle = '#065f46';
         c.fillRect(jx + 1, capY + 3, jw - 2, 2);
@@ -3586,14 +3638,14 @@
         c.fillStyle = '#ecfdf5';
         c.fillRect(midX - 1, capY - 1, 2, 1);
         c.fillRect(midX - 2, capY, 4, 1);
-        c.restore();
       }
 
       // Teleporters (corner-bracketed CRT aperture + scanline core + diamond glyph)
       for (const tp of this.lvl.teleporters) {
-        if (this._revealState(tp.tx, tp.ty) === 0) continue;
         const cx = Math.round(tp.tx * TILE + TILE * 0.5);
         const cy = Math.round(tp.ty * TILE + TILE * 0.5);
+        if (cx < vMinX || cx > vMaxX || cy < vMinY || cy > vMaxY) continue;
+        if (this._revealState(tp.tx, tp.ty) === 0) continue;
         const col = tp.color || '#38bdf8';
         const r = Math.round(10 + Math.sin(timeSec * 5.2) * 1.4);
         c.save();
@@ -3634,6 +3686,9 @@
         const horiz = ls.orientation === 'h';
         const x0 = ls.tx * TILE, y0 = ls.ty * TILE;
         const lenPx = ls.length * TILE;
+        const x1 = horiz ? x0 + lenPx : x0 + TILE;
+        const y1 = horiz ? y0 + TILE : y0 + lenPx;
+        if (x1 < vMinX || x0 > vMaxX || y1 < vMinY || y0 > vMaxY) continue;
         // Emitter caps
         c.fillStyle = '#cbd5e1';
         if (horiz) {
@@ -3644,16 +3699,15 @@
           c.fillRect(x0 + 8, y0 + lenPx - 6, 16, 6);
         }
         if (ls.active) {
-          c.save();
-          c.shadowColor = '#ef4444';
-          c.shadowBlur = 10;
+          c.fillStyle = 'rgba(239, 68, 68, 0.28)';
+          if (horiz) c.fillRect(x0 + 6, y0 + 9, lenPx - 12, 14);
+          else c.fillRect(x0 + 9, y0 + 6, 14, lenPx - 12);
           c.fillStyle = '#ef4444';
           if (horiz) c.fillRect(x0 + 6, y0 + 13, lenPx - 12, 6);
           else c.fillRect(x0 + 13, y0 + 6, 6, lenPx - 12);
           c.fillStyle = '#fecaca';
           if (horiz) c.fillRect(x0 + 6, y0 + 15, lenPx - 12, 2);
           else c.fillRect(x0 + 15, y0 + 6, 2, lenPx - 12);
-          c.restore();
         } else {
           c.strokeStyle = 'rgba(248,113,113,0.22)';
           c.setLineDash([4, 4]);
@@ -3667,14 +3721,14 @@
 
       // Checkpoints (retro pixel flag on pole)
       for (const cp of this.lvl.checkpoints) {
-        if (this._revealState(cp.tx, cp.ty) === 0) continue;
         const cx = Math.round(cp.tx * TILE + TILE * 0.5);
         const by = (cp.ty + 1) * TILE;
+        if (cx < vMinX || cx > vMaxX || by < vMinY || by - TILE > vMaxY) continue;
+        if (this._revealState(cp.tx, cp.ty) === 0) continue;
         const isCur = Math.abs(this.safeSpawn.x - (cp.tx * TILE + 8)) < 12 && Math.abs(this.safeSpawn.y - cp.ty * TILE) < 20;
         const poleX = cx - 5;
         const poleTop = by - 26;
 
-        c.save();
         // Weighted pedestal base
         c.fillStyle = isCur ? '#4ade80' : '#64748b';
         c.fillRect(poleX - 4, by - 3, 10, 3);
@@ -3690,8 +3744,8 @@
         // Pennant flag (waves smoothly when activated)
         const wave = isCur ? Math.round(Math.sin(timeSec * 6.5 + cp.tx) * 1.6) : 0;
         if (isCur) {
-          c.shadowColor = '#4ade80';
-          c.shadowBlur = 9;
+          c.fillStyle = 'rgba(74, 222, 128, 0.24)';
+          c.fillRect(poleX, poleTop - 1, 20, 13);
         }
         c.fillStyle = isCur ? '#4ade80' : '#64748b';
         c.fillRect(poleX + 2, poleTop + 1, 5, 9);
@@ -3700,11 +3754,9 @@
         c.fillRect(poleX + 16, poleTop + 4 + wave, 2, 3);
 
         // Crisp highlight stripe inside flag
-        c.shadowBlur = 0;
         c.fillStyle = isCur ? '#dcfce7' : '#94a3b8';
         c.fillRect(poleX + 3, poleTop + 2, 4, 2);
         c.fillRect(poleX + 7, poleTop + 3 + (wave > 0 ? 1 : 0), 4, 2);
-        c.restore();
       }
 
       // Elevators (waypoints hidden in playtest! Only the clean moving platform is visible)
@@ -3738,8 +3790,16 @@
       }
 
       // Barrier Gates / Doors (industrial bulkhead with recessed ribs & LED sockets)
+      let _swById = null, _kcById = null;
+      if (this.lvl.gates.length > 0) {
+        _swById = this._swMapScratch || (this._swMapScratch = new Map());
+        _swById.clear();
+        for (const s of this.lvl.switches) _swById.set(s.id, s);
+        _kcById = this._kcMapScratch || (this._kcMapScratch = new Map());
+        _kcById.clear();
+        for (const k of this.lvl.keycards) _kcById.set(k.id, k);
+      }
       for (const g of this.lvl.gates) {
-        if (this._revealState(g.col, g.topRow) === 0) continue;
         const closed = 1 - g.anim;
         if (closed <= 0.02) continue;
         const fullH = (g.botRow - g.topRow + 1) * TILE;
@@ -3747,6 +3807,8 @@
         const gx = g.col * TILE + 6;
         const gy = g.topRow * TILE;
         const gw = Math.max(12, (g.widthTiles || 1) * TILE - 12);
+        if (gx + gw < vMinX || gx > vMaxX || gy + h < vMinY || gy > vMaxY) continue;
+        if (this._revealState(g.col, g.topRow) === 0) continue;
         // Steel body & recessed side guide rails
         c.fillStyle = '#cbd5e1';
         c.fillRect(gx, gy, gw, h);
@@ -3773,8 +3835,8 @@
         const n = g.reqIds.length;
         for (let i = 0; i < n; i++) {
           const rid = g.reqIds[i];
-          const sw = this.lvl.switches.find(s => s.id === rid);
-          const kc = !sw ? this.lvl.keycards.find(k => k.id === rid) : null;
+          const sw = _swById ? _swById.get(rid) : null;
+          const kc = !sw && _kcById ? _kcById.get(rid) : null;
           const unlocked = sw ? !!sw.activated : (kc ? !!kc.collected : false);
           const py = Math.round(gy + h * 0.5 - (n * 7) + i * 14);
           if (py < gy + 3 || py + 9 > gy + h - 6) continue;
@@ -3819,9 +3881,8 @@
         const exY = this.lvl.exit.topRow * TILE;
         const exW = TILE - 10;
         const exH = (this.lvl.exit.botRow - this.lvl.exit.topRow + 1) * TILE;
-        c.save();
-        c.shadowColor = '#22c55e';
-        c.shadowBlur = 12;
+        c.fillStyle = 'rgba(34, 197, 94, 0.22)';
+        c.fillRect(exX - 4, exY - 4, exW + 8, exH + 8);
         // Outer glow pillars
         c.fillStyle = '#16a34a';
         c.fillRect(exX, exY, exW, exH);
@@ -3830,7 +3891,6 @@
         c.fillRect(exX + exW - 3, exY, 3, exH);
         c.fillRect(exX, exY, exW, 3);
         c.fillRect(exX, exY + exH - 3, exW, 3);
-        c.shadowBlur = 0;
         // Dark terminal core with rising phosphor scan-bars
         c.fillStyle = '#052e16';
         c.fillRect(exX + 3, exY + 3, exW - 6, exH - 6);
@@ -3845,13 +3905,13 @@
             c.fillRect(exX + 7, barY, Math.max(2, exW - 14), 1);
           }
         }
-        c.restore();
       }
 
       // [X] Patrols (chamfered glitch-drone chassis + animated X visor)
       for (const pt of this.lvl.patrols) {
-        if (this._revealState(Math.floor(pt.x / TILE), Math.floor(pt.y / TILE)) === 0) continue;
         const px = Math.round(pt.x), py = Math.round(pt.y);
+        if (px + pt.w < vMinX || px > vMaxX || py + pt.h < vMinY || py > vMaxY) continue;
+        if (this._revealState(Math.floor(pt.x / TILE), Math.floor(pt.y / TILE)) === 0) continue;
         const pw = pt.w, ph = pt.h;
         const blink = Math.sin(timeSec * 9 + px * 0.1) > 0.25;
         // Beveled pixel hull
@@ -3921,9 +3981,10 @@
       // Pizza slices
       for (const pz of this.lvl.pizzas) {
         if (pz.collected) continue;
-        if (this._revealState(pz.tx, pz.ty) === 0) continue;
         const px = pz.tx * TILE + TILE * 0.5;
         const py = pz.ty * TILE + TILE * 0.5 + Math.sin(timeSec * 3.8 + pz.bob) * 3;
+        if (px < vMinX || px > vMaxX || py < vMinY || py > vMaxY) continue;
+        if (this._revealState(pz.tx, pz.ty) === 0) continue;
         this._drawPixelPizza(c, px, py);
       }
 
@@ -3931,6 +3992,7 @@
       for (const sw of this.lvl.sawBlades) {
         const cx = sw.x + sw.radius;
         const cy = sw.y + sw.radius;
+        if (cx + sw.radius < vMinX || cx - sw.radius > vMaxX || cy + sw.radius < vMinY || cy - sw.radius > vMaxY) continue;
         if (this._revealState(Math.floor(cx / TILE), Math.floor(cy / TILE)) === 0) continue;
         c.save();
         c.translate(Math.round(cx), Math.round(cy));
@@ -3956,9 +4018,10 @@
 
       // Boost Orbs (floating recharge ring-orb)
       for (const bo of this.lvl.boostOrbs) {
-        if (this._revealState(bo.tx, bo.ty) === 0) continue;
         const bx = bo.tx * TILE + TILE * 0.5;
         const by = bo.ty * TILE + TILE * 0.5 + Math.sin(timeSec * 4.5 + bo.pulse) * 2;
+        if (bx < vMinX || bx > vMaxX || by < vMinY || by > vMaxY) continue;
+        if (this._revealState(bo.tx, bo.ty) === 0) continue;
         c.save();
         if (bo.cooldown > 0) {
           c.strokeStyle = 'rgba(56, 189, 248, 0.3)';
@@ -3967,11 +4030,13 @@
           c.beginPath(); c.arc(bx, by, 9, 0, Math.PI * 2); c.stroke();
           c.setLineDash([]);
         } else {
-          c.shadowColor = '#38bdf8';
-          c.shadowBlur = 10;
+          const rOuter = 10 + Math.sin(timeSec * 7 + bo.pulse) * 1.2;
+          c.strokeStyle = 'rgba(56, 189, 248, 0.28)';
+          c.lineWidth = 5;
+          c.beginPath(); c.arc(bx, by, rOuter, 0, Math.PI * 2); c.stroke();
           c.strokeStyle = '#7dd3fc';
           c.lineWidth = 2;
-          c.beginPath(); c.arc(bx, by, 10 + Math.sin(timeSec * 7 + bo.pulse) * 1.2, 0, Math.PI * 2); c.stroke();
+          c.beginPath(); c.arc(bx, by, rOuter, 0, Math.PI * 2); c.stroke();
           c.fillStyle = '#0ea5e9';
           c.beginPath(); c.arc(bx, by, 5.5, 0, Math.PI * 2); c.fill();
           c.fillStyle = '#e0f2fe';
@@ -3983,19 +4048,19 @@
 
       // Gravity Inverter Pads
       for (const gp of this.lvl.gravPads) {
-        if (this._revealState(gp.tx, gp.ty) === 0) continue;
         const gx = gp.tx * TILE + TILE * 0.5;
         const gy = gp.ty * TILE + TILE * 0.5;
+        if (gx < vMinX || gx > vMaxX || gy < vMinY || gy > vMaxY) continue;
+        if (this._revealState(gp.tx, gp.ty) === 0) continue;
         const pulse = Math.sin(timeSec * 6) * 2;
         c.save();
-        c.shadowColor = '#c084fc';
-        c.shadowBlur = 8;
+        c.fillStyle = 'rgba(192, 132, 252, 0.22)';
+        c.fillRect(gx - 13, gy - 13, 26, 26);
         c.fillStyle = '#3b0764';
         c.fillRect(gx - 10, gy - 10, 20, 20);
         c.strokeStyle = '#c084fc';
         c.lineWidth = 2;
         c.strokeRect(gx - 10, gy - 10, 20, 20);
-        c.shadowBlur = 0;
         c.fillStyle = '#f3e8ff';
         const showUp = gp.mode === 'up' || (gp.mode === 'toggle' && (this.gravDir || 1) > 0);
         if (showUp) {
@@ -4051,10 +4116,10 @@
         c.fillRect(hx + 7, hcy - openGap * 0.5 + 1, TILE - 14, openGap);
         c.fillStyle = hv.alert ? '#ef4444' : '#7c2d12';
         if (hv.openAnim > 0.1 || hv.alert) {
-          c.shadowColor = '#fb923c';
-          c.shadowBlur = hv.openAnim > 0.1 ? 8 : 4;
+          c.fillStyle = 'rgba(251, 146, 60, 0.30)';
+          c.fillRect(hcx - 6, hcy - 2, 12, 6);
+          c.fillStyle = hv.alert ? '#ef4444' : '#7c2d12';
           c.fillRect(hcx - 4, hcy - 1 + 1, 8, 2);
-          c.shadowBlur = 0;
         }
         // Active drone LED pips along bottom
         const pips = Math.min(5, hv.maxDrones);
@@ -4089,14 +4154,12 @@
         c.fillRect(cx + cr.w * 0.5 - 2, cr.startY - 6, 2, Math.max(0, cy - cr.startY + 6));
 
         // Heavy head block
-        c.save();
         if (near > 0.15 && (cr.state === 'telegraph' || cr.state === 'slam')) {
-          c.shadowColor = '#ef4444';
-          c.shadowBlur = 8 + near * 14;
+          c.fillStyle = `rgba(239, 68, 68, ${(0.22 + near * 0.18).toFixed(2)})`;
+          c.fillRect(cx - 3, cy - 3, cr.w + 6, cr.h + 6);
         }
         c.fillStyle = cr.state === 'telegraph' ? '#fca5a5' : (cr.state === 'slam' && near > 0.2 ? '#f8fafc' : '#cbd5e1');
         c.fillRect(cx, cy, cr.w, cr.h);
-        c.shadowBlur = 0;
         c.fillStyle = '#1e293b';
         c.fillRect(cx + 3, cy + 3, cr.w - 6, Math.max(2, cr.h - 10));
         // Warning eye / core slit inside heavy block
@@ -4109,7 +4172,6 @@
         for (let sx = cx + 2; sx < cx + cr.w - 4; sx += 8) {
           c.fillRect(sx, cy + cr.h - 5, 4, 5);
         }
-        c.restore();
 
         // Impact shockwave flare along floor when slamming nearby
         if (cr.impactFlash > 0.02) {
@@ -4125,20 +4187,22 @@
       // Keycards (floating CRT access key)
       for (const kc of this.lvl.keycards) {
         if (kc.collected) continue;
-        if (this._revealState(kc.tx, kc.ty) === 0) continue;
         const kx = Math.round(kc.tx * TILE + TILE * 0.5);
         const ky = Math.round(kc.ty * TILE + TILE * 0.5 + Math.sin(timeSec * 4.2 + kc.bob) * 3);
+        if (kx < vMinX || kx > vMaxX || ky < vMinY || ky > vMaxY) continue;
+        if (this._revealState(kc.tx, kc.ty) === 0) continue;
         const col = kc.color || '#facc15';
-        c.save();
-        c.shadowColor = col;
-        c.shadowBlur = 9;
+        // Soft halo behind keycard (no shadowBlur)
+        c.globalAlpha = 0.24;
+        c.fillStyle = col;
+        c.fillRect(kx - 12, ky - 9, 24, 18);
+        c.globalAlpha = 1;
         // Keycard body
         c.fillStyle = '#09090b';
         c.fillRect(kx - 9, ky - 6, 18, 12);
         c.strokeStyle = col;
         c.lineWidth = 2;
         c.strokeRect(kx - 9, ky - 6, 18, 12);
-        c.shadowBlur = 0;
         // Magnetic stripe & chip contact
         c.fillStyle = col;
         c.fillRect(kx - 7, ky - 4, 14, 3);
@@ -4146,7 +4210,6 @@
         c.fillRect(kx - 6, ky + 1, 4, 3);
         c.fillStyle = col;
         c.fillRect(kx, ky + 1, 6, 2);
-        c.restore();
       }
 
       // White data-write trail
@@ -4170,8 +4233,8 @@
         for (const dr of this.lvl.drones) {
           const dx = Math.round(dr.x);
           const dy = Math.round(dr.y);
+          if (dx < vMinX || dx > vMaxX || dy < vMinY || dy > vMaxY) continue;
           const flap = Math.sin(dr.anim) * 3;
-          c.save();
           if (panic > 0.45) {
             c.strokeStyle = `rgba(239, 68, 68, ${(panic * 0.45).toFixed(2)})`;
             c.lineWidth = 1.5;
@@ -4190,12 +4253,13 @@
           c.strokeStyle = panic > 0.55 ? '#f87171' : '#9ca3af';
           c.lineWidth = 1;
           c.strokeRect(dx - 5.5, dy - 4.5, 11, 9);
-          // Glowing eye visor
-          c.shadowColor = eyeCol;
-          c.shadowBlur = panic > 0.55 ? 8 : 4;
+          // Glowing eye visor (fast halo, no shadowBlur)
+          c.globalAlpha = panic > 0.55 ? 0.34 : 0.20;
+          c.fillStyle = eyeCol;
+          c.fillRect(dx - 5, dy - 3, 10, 6);
+          c.globalAlpha = 1;
           c.fillStyle = eyeCol;
           c.fillRect(dx - 3, dy - 1, 6, 2);
-          c.restore();
         }
       }
 
@@ -4241,24 +4305,25 @@
     },
 
     _drawRedCube(c, x, y, w, h, timeSec) {
-      c.save();
-      c.shadowColor = '#ef4444';
-      c.shadowBlur = 11 + Math.sin(timeSec * 4) * 2;
+      const rx = Math.round(x), ry = Math.round(y);
+      const pulse = 0.20 + Math.sin(timeSec * 4) * 0.06;
+      c.fillStyle = `rgba(239, 68, 68, ${pulse.toFixed(2)})`;
+      c.fillRect(rx - 4, ry - 4, w + 8, h + 8);
+      c.fillStyle = 'rgba(239, 68, 68, 0.34)';
+      c.fillRect(rx - 2, ry - 2, w + 4, h + 4);
       c.fillStyle = '#e11d1d';
-      c.fillRect(Math.round(x), Math.round(y), w, h);
-      c.restore();
+      c.fillRect(rx, ry, w, h);
     },
 
     _drawPixelPizza(c, cx, cy) {
       c.save();
       c.translate(Math.round(cx), Math.round(cy));
-      c.shadowColor = 'rgba(250, 204, 21, 0.55)';
-      c.shadowBlur = 7;
+      c.fillStyle = 'rgba(250, 204, 21, 0.18)';
+      c.fillRect(-9, -10, 18, 17);
       // Golden crust rim with top highlight
       c.fillStyle = '#b45309'; c.fillRect(-7, -7, 14, 4);
       c.fillStyle = '#f59e0b'; c.fillRect(-6, -8, 12, 3);
       c.fillStyle = '#fde68a'; c.fillRect(-4, -8, 8, 1);
-      c.shadowBlur = 0;
       // Melted cheese wedge
       c.fillStyle = '#eab308';
       c.fillRect(-6, -4, 12, 3);

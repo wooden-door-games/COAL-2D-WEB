@@ -1332,7 +1332,12 @@
       last = t;
       if (typeof Viewport !== 'undefined' && Viewport.mode === 'play') {
         Viewport.update?.(dt);
-        Viewport.render?.();
+        const terminalCoversAll = typeof RetroMinigameUI !== 'undefined'
+          && RetroMinigameUI.active
+          && !(typeof Coop !== 'undefined' && Coop.isSplitScreen?.());
+        if (!terminalCoversAll) {
+          Viewport.render?.();
+        }
       }
     }
     requestAnimationFrame(frame);

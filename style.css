@@ -10920,8 +10920,7 @@ body.playing #viewport-wrap {
   height: 210px;
   display: flex;
   flex-direction: column;
-  background: rgba(15, 18, 25, 0.78);
-  backdrop-filter: blur(8px);
+  background: rgba(15, 18, 25, 0.90);
   border: 1.5px solid rgba(58, 63, 79, 0.85);
   border-radius: 7px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
@@ -11082,9 +11081,8 @@ body.playing #viewport-wrap {
   width: 104px;
   height: 104px;
   border-radius: 50%;
-  background: rgba(15, 18, 26, 0.48);
+  background: rgba(15, 18, 26, 0.62);
   border: 2px solid rgba(148, 163, 184, 0.42);
-  backdrop-filter: blur(4px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -11122,8 +11120,7 @@ body.playing #viewport-wrap {
   justify-content: center;
   border-radius: 14px;
   border: 2px solid rgba(148, 163, 184, 0.48);
-  background: rgba(15, 18, 26, 0.62);
-  backdrop-filter: blur(4px);
+  background: rgba(15, 18, 26, 0.72);
   color: #f8fafc;
   font-family: Inter, "Segoe UI", sans-serif;
   font-weight: 700;

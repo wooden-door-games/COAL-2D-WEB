@@ -199,6 +199,7 @@
     _activePanel: null, // null | 'skins' | 'settings' | 'achievements'
     _menuOpen: false,
     _prefs: null,
+    _gfxCache: null,
 
     _loadPrefs() {
       if (this._prefs) return this._prefs;
@@ -232,6 +233,7 @@
     },
 
     _savePrefs() {
+      this._gfxCache = null;
       try {
         localStorage.setItem(PREFS_KEY, JSON.stringify(this._loadPrefs()));
       } catch (_) {}
@@ -244,8 +246,9 @@
     },
 
     getGraphicsSettings() {
+      if (this._gfxCache) return this._gfxCache;
       const p = this._loadPrefs();
-      return {
+      this._gfxCache = {
         preset: p.gfxPreset,
         shadows: p.gfxShadows !== false,
         bloom: p.gfxBloom !== false,
@@ -253,6 +256,7 @@
         colorFilter: p.gfxColorFilter !== false,
         lightingScale: (p.gfxLightingScale === 1 || p.gfxLightingScale === 0.65 || p.gfxLightingScale === 0.45) ? p.gfxLightingScale : 1
       };
+      return this._gfxCache;
     },
 
     _detectGfxPreset(p) {
@@ -270,6 +274,7 @@
     },
 
     _applyGraphicsChange() {
+      this._gfxCache = null;
       if (typeof FX !== 'undefined') {
         FX._wallShadowCache = new WeakMap();
       }
