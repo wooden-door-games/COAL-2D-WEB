@@ -300,6 +300,12 @@ const FX = {
     }
   },
 
+  _gfx() {
+    return (typeof GameMenu !== 'undefined' && typeof GameMenu.getGraphicsSettings === 'function')
+      ? GameMenu.getGraphicsSettings()
+      : null;
+  },
+
   clearCaches() {
     this._wallShadowCache = new WeakMap();
     this._spriteShadowCache = new WeakMap();
@@ -311,7 +317,7 @@ const FX = {
 
   applyShadow(c, o, zoom, lights) {
     const v = Level.data.visual;
-    if (!(v.shadows > 0) || o.castShadow === false || o.ignoreLighting) return;
+    if (!(v.shadows > 0) || o.castShadow === false || o.ignoreLighting || this._gfx()?.shadows === false) return;
     if (o.opacity !== undefined && o.opacity <= 0.04) return;
 
     let dx = 0.55, dy = 0.83, k = 1;
@@ -344,7 +350,7 @@ const FX = {
   // Тень спрайта через кэш-битмап. Возвращает true, если нарисовала спрайт сама.
   drawShadowedSprite(c, o, zoom, lights, vp) {
     const v = Level.data.visual;
-    if (!(v.shadows > 0)) return false;
+    if (!(v.shadows > 0) || this._gfx()?.shadows === false) return false;
     if (o.opacity !== undefined && o.opacity <= 0.04) return false;
     if (vp?._scriptDynamicIds?.has(o.id)) return false;
 
@@ -457,7 +463,7 @@ const FX = {
   // Чанковая зум-независимая мягкая тень стен в 2x (без жёстких чёрных полос под стенами)
   drawWallShadow(c, o, walls, zoom, lights, prep = null, viewBounds = null) {
     const v = Level.data.visual;
-    if (!(v.shadows > 0) || !walls.length) return;
+    if (!(v.shadows > 0) || !walls.length || this._gfx()?.shadows === false) return;
 
     const isCompact = Math.max(o.w || 0, o.h || 0) <= 320;
     let dx = 0.25, dy = 0.72, k = 1;
@@ -988,18 +994,20 @@ const FX = {
       if (d > 0.01) { const t = hit(px, py, vx / d, vy / d, d); if (t < d) { ox = px + vx / d * Math.max(0, t - 0.6); oy = py + vy / d * Math.max(0, t - 0.6); } }
     }
     const a0 = o.dir - half, a1 = o.dir + half, TWO = Math.PI * 2;
-    const angles = [];
+    const angles = this._beamAnglesScratch || (this._beamAnglesScratch = []);
+    angles.length = 0;
     const n = Math.max(20, Math.min(72, Math.ceil((half * 2 * 180 / Math.PI) / 2.5)));
     for (let i = 0; i <= n; i++) angles.push(a0 + (a1 - a0) * i / n);
     const eps = 0.0004;
     for (let i = 0; i < near.length; i++) {
       const s = near[i];
-      [Math.atan2(s.y1 - oy, s.x1 - ox), Math.atan2(s.y2 - oy, s.x2 - ox)].forEach((a) => {
-        let da = ((a - o.dir) % TWO + TWO + Math.PI) % TWO - Math.PI;
-        if (Math.abs(da) > half + eps) return;
+      for (let endIdx = 0; endIdx < 2; endIdx++) {
+        const a = endIdx === 0 ? Math.atan2(s.y1 - oy, s.x1 - ox) : Math.atan2(s.y2 - oy, s.x2 - ox);
+        const da = ((a - o.dir) % TWO + TWO + Math.PI) % TWO - Math.PI;
+        if (Math.abs(da) > half + eps) continue;
         const c = o.dir + da;
         angles.push(Math.max(a0, Math.min(a1, c - eps)), Math.max(a0, Math.min(a1, c)), Math.max(a0, Math.min(a1, c + eps)));
-      });
+      }
     }
     angles.sort((p, q) => p - q);
     const pts = [ox, oy];
@@ -1014,21 +1022,23 @@ const FX = {
     if (!segs || segs.length === 0) return null;
     const R = L.light.radius;
     const TWO_PI = Math.PI * 2;
-    const norm = (a) => (a % TWO_PI + TWO_PI) % TWO_PI;
 
-    const angles = [];
+    const sorted = this._visAnglesScratch || (this._visAnglesScratch = []);
+    sorted.length = 0;
     const steps = 64;
-    for (let i = 0; i < steps; i++) angles.push((i * TWO_PI) / steps);
+    for (let i = 0; i < steps; i++) sorted.push((i * TWO_PI) / steps);
 
     const eps = 0.00008;
+    const pushNorm = (raw) => sorted.push((raw % TWO_PI + TWO_PI) % TWO_PI);
     for (let i = 0; i < segs.length; i++) {
       const s = segs[i];
       const a1 = Math.atan2(s.y1 - L.y, s.x1 - L.x);
       const a2 = Math.atan2(s.y2 - L.y, s.x2 - L.x);
-      angles.push(a1 - eps, a1, a1 + eps, a2 - eps, a2, a2 + eps);
+      pushNorm(a1 - eps); pushNorm(a1); pushNorm(a1 + eps);
+      pushNorm(a2 - eps); pushNorm(a2); pushNorm(a2 + eps);
     }
 
-    const sorted = angles.map(norm).sort((p, q) => p - q);
+    sorted.sort((p, q) => p - q);
     const pts = [];
     let prev = -1;
 
@@ -1295,7 +1305,7 @@ const FX = {
   },
 
   bloom(c, cv, amount) {
-    if (amount <= 0.02) return;
+    if (amount <= 0.02 || this._gfx()?.bloom === false) return;
     const w = Math.max(16, cv.width >> 3);
     const h = Math.max(16, cv.height >> 3);
 
@@ -1345,7 +1355,7 @@ const FX = {
   },
 
   vignette(c, cv, amount) {
-    if (amount <= 0.02) return;
+    if (amount <= 0.02 || this._gfx()?.postFx === false) return;
     const w = cv.width, h = cv.height;
     const clampedAlpha = Math.min(0.95, amount);
     const key = `${w}|${h}|${clampedAlpha.toFixed(3)}`;
@@ -1374,7 +1384,7 @@ const FX = {
   },
 
   grain(c, cv, amount) {
-    if (amount <= 0.01) return;
+    if (amount <= 0.01 || this._gfx()?.postFx === false) return;
     if (!this.noisePattern) {
       const n = document.createElement('canvas');
       n.width = n.height = 128;
@@ -1440,10 +1450,16 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
   }
 
   const beams = (this.allFlashlightBeams && this.allFlashlightBeams()) || (this.flashlightBeam && this.flashlightBeam() ? [this.flashlightBeam()] : []);
+  const gfx = (typeof GameMenu !== 'undefined' && typeof GameMenu.getGraphicsSettings === 'function')
+    ? GameMenu.getGraphicsSettings()
+    : null;
+  const fogScale = gfx ? (gfx.lightingScale || 1) : 1;
   if (darkness > 0.004 || beams.length > 0) {
     if (!this.fogCanvas) this.fogCanvas = document.createElement('canvas');
     const f = this.fogCanvas;
-    if (f.width !== cv.width || f.height !== cv.height) { f.width = cv.width; f.height = cv.height; this._fogCtx = null; }
+    const fw = Math.max(1, Math.round(cv.width * fogScale));
+    const fh = Math.max(1, Math.round(cv.height * fogScale));
+    if (f.width !== fw || f.height !== fh) { f.width = fw; f.height = fh; this._fogCtx = null; }
     const fc = this._fogCtx || (this._fogCtx = f.getContext('2d'));
     fc.setTransform(1, 0, 0, 1, 0, 0);
     fc.globalAlpha = 1;
@@ -1458,7 +1474,8 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
       for (let i = 0; i < visLen; i++) {
         const l = vis[i];
         fc.globalAlpha = l.a;
-        fc.drawImage(l.b.maskCv, l.sx - l.sr, l.sy - l.sr, l.sr * 2, l.sr * 2);
+        const d = l.sr * 2 * fogScale;
+        fc.drawImage(l.b.maskCv, (l.sx - l.sr) * fogScale, (l.sy - l.sr) * fogScale, d, d);
       }
       fc.globalAlpha = 1;
     }
@@ -1467,7 +1484,7 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
     if (beams.length > 0) {
       fc.globalCompositeOperation = 'source-over';
       fc.save();
-      fc.setTransform(zoom, 0, 0, zoom, halfCW - cx * zoom, halfCH - cy * zoom);
+      fc.setTransform(zoom * fogScale, 0, 0, zoom * fogScale, (halfCW - cx * zoom) * fogScale, (halfCH - cy * zoom) * fogScale);
       for (let bi = 0; bi < beams.length; bi++) {
         const bm = beams[bi];
         ItemRender.drawBeam(fc, bm.def, bm.o, bm.a, bm.poly, true);
@@ -1476,7 +1493,10 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
     }
 
     c.setTransform(1, 0, 0, 1, 0, 0);
-    c.drawImage(f, 0, 0);
+    const prevFogSmooth = c.imageSmoothingEnabled;
+    c.imageSmoothingEnabled = fogScale < 0.99;
+    c.drawImage(f, 0, 0, cv.width, cv.height);
+    c.imageSmoothingEnabled = prevFogSmooth;
   }
 
   // 3. Цветное свечение ламп (Screen pass)

@@ -105,6 +105,230 @@ const ScriptEngine = {
     this.stopSpatialAudio(true);
   },
 
+  _serializeSoloVal(val, depth = 0) {
+    if (depth > 16 || val === undefined || val === null) return val === null ? null : undefined;
+    const t = typeof val;
+    if (t === 'boolean' || t === 'string') return val;
+    if (t === 'number') return Number.isFinite(val) ? val : undefined;
+    if (t !== 'object') return undefined;
+    if (val.__isLuaTable) {
+      const hasMap = val.__map && Object.keys(val.__map).length > 0;
+      if (!hasMap && Array.isArray(val.__seq)) {
+        const arr = [];
+        for (let i = 0; i < val.__seq.length; i++) {
+          const sv = this._serializeSoloVal(val.__seq[i], depth + 1);
+          arr.push(sv === undefined ? null : sv);
+        }
+        return arr;
+      }
+      const out = { __luaTbl: true, seq: [], map: {} };
+      if (Array.isArray(val.__seq)) {
+        for (let i = 0; i < val.__seq.length; i++) {
+          const sv = this._serializeSoloVal(val.__seq[i], depth + 1);
+          out.seq.push(sv === undefined ? null : sv);
+        }
+      }
+      if (val.__map) {
+        for (const [k, mv] of Object.entries(val.__map)) {
+          const sv = this._serializeSoloVal(mv, depth + 1);
+          if (sv !== undefined) out.map[k] = sv;
+        }
+      }
+      return out;
+    }
+    if (Array.isArray(val)) {
+      const arr = [];
+      for (let i = 0; i < val.length; i++) {
+        const sv = this._serializeSoloVal(val[i], depth + 1);
+        if (sv !== undefined) arr.push(sv);
+      }
+      return arr;
+    }
+    // Skip runtime proxies (Workspace objects, UI windows, prompts, etc.) — they rebind when scripts re-run
+    return undefined;
+  },
+
+  _deserializeSoloVal(val, depth = 0) {
+    if (depth > 16 || val === undefined || val === null) return val ?? null;
+    const t = typeof val;
+    if (t === 'boolean' || t === 'string' || t === 'number') return val;
+    if (Array.isArray(val)) {
+      const entries = [];
+      for (let i = 0; i < val.length; i++) {
+        entries.push([i + 1, this._deserializeSoloVal(val[i], depth + 1)]);
+      }
+      return this.createLuaTable(entries);
+    }
+    if (t === 'object') {
+      const entries = [];
+      if (val.__luaTbl) {
+        if (Array.isArray(val.seq)) {
+          for (let i = 0; i < val.seq.length; i++) {
+            entries.push([i + 1, this._deserializeSoloVal(val.seq[i], depth + 1)]);
+          }
+        }
+        if (val.map && typeof val.map === 'object') {
+          for (const [k, mv] of Object.entries(val.map)) {
+            entries.push([k, this._deserializeSoloVal(mv, depth + 1)]);
+          }
+        }
+      } else {
+        for (const [k, mv] of Object.entries(val)) {
+          entries.push([k, this._deserializeSoloVal(mv, depth + 1)]);
+        }
+      }
+      return this.createLuaTable(entries);
+    }
+    return undefined;
+  },
+
+  exportSoloState() {
+    const stateEnv = {};
+    for (const [k, v] of Object.entries(this._playtestEnv || {})) {
+      const sv = this._serializeSoloVal(v);
+      if (sv !== undefined) stateEnv[k] = sv;
+    }
+    const scriptLocals = {};
+    this._scriptLocals.forEach((bag, sid) => {
+      if (!bag) return;
+      const cleanBag = {};
+      let count = 0;
+      for (const [vn, vv] of Object.entries(bag)) {
+        const sv = this._serializeSoloVal(vv);
+        if (sv !== undefined) {
+          cleanBag[vn] = sv;
+          count++;
+        }
+      }
+      if (count > 0) scriptLocals[sid] = cleanBag;
+    });
+    const tweakFlags = [];
+    if (this._tweakStateFlags) {
+      const outer = (this._tweakStateFlags instanceof Map || typeof this._tweakStateFlags.entries === 'function')
+        ? Array.from(this._tweakStateFlags.entries())
+        : Object.entries(this._tweakStateFlags);
+      for (const [lvlId, lvlMap] of outer) {
+        if (!lvlMap) continue;
+        const entries = (lvlMap instanceof Map || typeof lvlMap.entries === 'function')
+          ? Array.from(lvlMap.entries())
+          : Object.entries(lvlMap);
+        if (entries.length > 0) tweakFlags.push([lvlId, entries]);
+      }
+    }
+    const visitedLevels = Array.from(this._visitedLevels || []);
+    const retroTerminals = [];
+    if (this.retroMinigame?.terminals) {
+      const termEntries = (this.retroMinigame.terminals instanceof Map || typeof this.retroMinigame.terminals.entries === 'function')
+        ? Array.from(this.retroMinigame.terminals.entries())
+        : Object.entries(this.retroMinigame.terminals);
+      for (const [key, st] of termEntries) {
+        if (!st) continue;
+        retroTerminals.push([key, {
+          level: st.level ?? 1,
+          levelId: st.levelId ?? null,
+          completed: !!st.completed
+        }]);
+      }
+    }
+    const generators = [];
+    if (this.generatorMinigame?.generators) {
+      const genEntries = (this.generatorMinigame.generators instanceof Map || typeof this.generatorMinigame.generators.entries === 'function')
+        ? Array.from(this.generatorMinigame.generators.entries())
+        : Object.entries(this.generatorMinigame.generators);
+      for (const [key, st] of genEntries) {
+        if (!st) continue;
+        generators.push([key, {
+          requiredItems: Array.isArray(st.requiredItems) ? st.requiredItems.slice() : null,
+          slotLocks: Array.isArray(st.slotLocks) ? st.slotLocks.slice() : [null, null, null],
+          savedSlots: Array.isArray(st.savedSlots) ? st.savedSlots.map(s => s ? { ...s } : null) : [null, null, null],
+          title: st.title,
+          doneText: st.doneText,
+          cancelText: st.cancelText
+        }]);
+      }
+    }
+    const playSeconds = (this.runStats && this.runStats.startedAt)
+      ? Math.max(0, Math.round((Date.now() - this.runStats.startedAt) / 1000))
+      : 0;
+    return {
+      stateEnv,
+      scriptLocals,
+      tweakFlags,
+      visitedLevels,
+      retroTerminals,
+      generators,
+      playSeconds,
+      interactions: Math.max(0, Math.round(this.runStats?.interactions || 0))
+    };
+  },
+
+  importSoloState(snap) {
+    this.resetPlaytestState();
+    this.resetTweakGroupFlags();
+    this.resetRetroMinigameProgress();
+    this.resetGeneratorMinigameProgress();
+    if (!snap || typeof snap !== 'object') return false;
+
+    if (snap.stateEnv && typeof snap.stateEnv === 'object') {
+      for (const [k, v] of Object.entries(snap.stateEnv)) {
+        this._playtestEnv[k] = this._deserializeSoloVal(v);
+      }
+    }
+    if (snap.scriptLocals && typeof snap.scriptLocals === 'object') {
+      for (const [sid, bag] of Object.entries(snap.scriptLocals)) {
+        if (!bag || typeof bag !== 'object') continue;
+        const target = this._getScriptLocals(sid);
+        for (const [vn, vv] of Object.entries(bag)) {
+          target[vn] = this._deserializeSoloVal(vv);
+        }
+      }
+    }
+    if (Array.isArray(snap.tweakFlags)) {
+      for (const entry of snap.tweakFlags) {
+        if (!Array.isArray(entry) || !entry[0] || !Array.isArray(entry[1])) continue;
+        this._tweakStateFlags.set(String(entry[0]), new Map(entry[1]));
+      }
+    }
+    if (Array.isArray(snap.visitedLevels)) {
+      for (const lid of snap.visitedLevels) {
+        if (lid) this._visitedLevels.add(String(lid));
+      }
+    }
+    if (Array.isArray(snap.retroTerminals)) {
+      if (!this.retroMinigame.terminals) this.retroMinigame.terminals = new Map();
+      for (const entry of snap.retroTerminals) {
+        if (!Array.isArray(entry) || !entry[0] || !entry[1]) continue;
+        this.retroMinigame.terminals.set(String(entry[0]), {
+          level: entry[1].level ?? 1,
+          levelId: entry[1].levelId ?? null,
+          completed: !!entry[1].completed
+        });
+      }
+    }
+    if (Array.isArray(snap.generators)) {
+      if (!this.generatorMinigame.generators) this.generatorMinigame.generators = new Map();
+      for (const entry of snap.generators) {
+        if (!Array.isArray(entry) || !entry[0] || !entry[1]) continue;
+        const st = entry[1];
+        this.generatorMinigame.generators.set(String(entry[0]), {
+          requiredItems: Array.isArray(st.requiredItems) ? st.requiredItems.slice() : ['Деталь 1', 'Деталь 2', 'Деталь 3'],
+          slotLocks: Array.isArray(st.slotLocks) ? st.slotLocks.slice() : [null, null, null],
+          savedSlots: Array.isArray(st.savedSlots) ? st.savedSlots.map(s => s ? { ...s } : null) : [null, null, null],
+          title: st.title || 'Починка генератора',
+          doneText: st.doneText || 'Готово',
+          cancelText: st.cancelText || 'Отмена'
+        });
+      }
+    }
+    const sec = Math.max(0, Number(snap.playSeconds) || 0);
+    this.runStats = {
+      startedAt: Date.now() - sec * 1000,
+      interactions: Math.max(0, Math.round(Number(snap.interactions) || 0))
+    };
+    this.applyTweakGroupFlagsForCurrentLevel?.();
+    return true;
+  },
+
   _getScriptLocals(scriptId) {
     const key = String(scriptId || '__anon');
     let bag = this._scriptLocals.get(key);
@@ -2232,7 +2456,7 @@ const ScriptEngine = {
     const curLvl = typeof Level !== 'undefined' ? Level.getCurrentLevel?.() : null;
     const curLvlId = curLvl?.id || (typeof Level !== 'undefined' ? Level.data?.currentLevelId : null) || '__default';
     const curLvlName = curLvl?.name || 'Level';
-    const isRevisit = this._visitedLevels.has(curLvlId);
+    const isRevisit = this._visitedLevels.has(curLvlId) || !!opts?.isResume;
     this._visitedLevels.add(curLvlId);
     this._startedLevelsInSession = new Set([curLvlId]);
 

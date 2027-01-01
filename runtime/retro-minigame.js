@@ -2103,6 +2103,23 @@
       }
     },
 
+    completeCurrent() {
+      if (!this.active || this.phase === 'outro') return false;
+      SFX.win();
+      if (typeof ScriptEngine !== 'undefined' && typeof ScriptEngine.notifyRetroLevelComplete === 'function') {
+        try {
+          ScriptEngine.notifyRetroLevelComplete(
+            this._ownerPlayerId || null,
+            this.lvl?.id || null,
+            this._activeStageIndex || ((this._playIndex || 0) + 1),
+            this.lvl?.name || ''
+          );
+        } catch (_) {}
+      }
+      this._finishRun(true);
+      return true;
+    },
+
     exitWithFailure() {
       if (!this.active || this.phase === 'outro') return;
       SFX.click();

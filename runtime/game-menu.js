@@ -14,8 +14,20 @@
     sfxVol: 1.0,
     musicVol: 1.0,
     gamma: 100,
+    gfxPreset: 'high',
+    gfxShadows: true,
+    gfxBloom: true,
+    gfxPostFx: true,
+    gfxColorFilter: true,
+    gfxLightingScale: 1,
     controlMode: 'hybrid',
     walkAlgorithm: 'advanced'
+  };
+
+  const GFX_PRESETS = {
+    high: { shadows: true, bloom: true, postFx: true, colorFilter: true, lightingScale: 1 },
+    medium: { shadows: true, bloom: false, postFx: true, colorFilter: true, lightingScale: 0.65 },
+    low: { shadows: false, bloom: false, postFx: false, colorFilter: false, lightingScale: 0.45 }
   };
 
   const CONTROL_LABELS = {
@@ -195,11 +207,22 @@
         loaded = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {};
       } catch (_) {}
       const rawGamma = Number(loaded.gamma);
+      const rawScale = Number(loaded.gfxLightingScale);
+      const validScale = (rawScale === 1 || rawScale === 0.65 || rawScale === 0.45) ? rawScale : DEFAULT_PREFS.gfxLightingScale;
+      const validPreset = (loaded.gfxPreset === 'high' || loaded.gfxPreset === 'medium' || loaded.gfxPreset === 'low' || loaded.gfxPreset === 'custom')
+        ? loaded.gfxPreset
+        : DEFAULT_PREFS.gfxPreset;
       this._prefs = {
         characterVol: clamp01(loaded.characterVol ?? DEFAULT_PREFS.characterVol),
         sfxVol: clamp01(loaded.sfxVol ?? DEFAULT_PREFS.sfxVol),
         musicVol: clamp01(loaded.musicVol ?? DEFAULT_PREFS.musicVol),
         gamma: Number.isFinite(rawGamma) ? Math.max(100, Math.min(180, Math.round(rawGamma))) : DEFAULT_PREFS.gamma,
+        gfxPreset: validPreset,
+        gfxShadows: typeof loaded.gfxShadows === 'boolean' ? loaded.gfxShadows : DEFAULT_PREFS.gfxShadows,
+        gfxBloom: typeof loaded.gfxBloom === 'boolean' ? loaded.gfxBloom : DEFAULT_PREFS.gfxBloom,
+        gfxPostFx: typeof loaded.gfxPostFx === 'boolean' ? loaded.gfxPostFx : DEFAULT_PREFS.gfxPostFx,
+        gfxColorFilter: typeof loaded.gfxColorFilter === 'boolean' ? loaded.gfxColorFilter : DEFAULT_PREFS.gfxColorFilter,
+        gfxLightingScale: validScale,
         controlMode: (loaded.controlMode === 'keyboard' || loaded.controlMode === 'point-and-click' || loaded.controlMode === 'hybrid')
           ? loaded.controlMode : DEFAULT_PREFS.controlMode,
         walkAlgorithm: (loaded.walkAlgorithm === 'legacy' || loaded.walkAlgorithm === 'advanced')
@@ -218,6 +241,43 @@
       const p = this._loadPrefs();
       const g = Number(p.gamma);
       return Number.isFinite(g) ? Math.max(100, Math.min(180, g)) : 100;
+    },
+
+    getGraphicsSettings() {
+      const p = this._loadPrefs();
+      return {
+        preset: p.gfxPreset,
+        shadows: p.gfxShadows !== false,
+        bloom: p.gfxBloom !== false,
+        postFx: p.gfxPostFx !== false,
+        colorFilter: p.gfxColorFilter !== false,
+        lightingScale: (p.gfxLightingScale === 1 || p.gfxLightingScale === 0.65 || p.gfxLightingScale === 0.45) ? p.gfxLightingScale : 1
+      };
+    },
+
+    _detectGfxPreset(p) {
+      for (const key of ['high', 'medium', 'low']) {
+        const ref = GFX_PRESETS[key];
+        if ((p.gfxShadows !== false) === ref.shadows
+          && (p.gfxBloom !== false) === ref.bloom
+          && (p.gfxPostFx !== false) === ref.postFx
+          && (p.gfxColorFilter !== false) === ref.colorFilter
+          && Number(p.gfxLightingScale) === ref.lightingScale) {
+          return key;
+        }
+      }
+      return 'custom';
+    },
+
+    _applyGraphicsChange() {
+      if (typeof FX !== 'undefined') {
+        FX._wallShadowCache = new WeakMap();
+      }
+      if (typeof Viewport !== 'undefined') {
+        Viewport._cachedFilter = null;
+        Viewport._clearRenderBatches?.();
+        if (Viewport.mode === 'play' && Viewport.render) Viewport.render();
+      }
     },
 
     getVolumes() {
@@ -400,12 +460,27 @@
         this._menuOpen = false;
         this._dropdown.classList.add('hidden');
         this._root.querySelector('.gm-hamburger')?.classList.remove('active');
+        const txtEl = exitConfirm.querySelector('.gm-ach-confirm-text');
+        const isStandaloneSolo = document.body.classList.contains('standalone-game-mode')
+          && !(typeof Coop !== 'undefined' && (Coop.active || Coop.netMode))
+          && typeof window.StandaloneGame?.saveBeforeExit === 'function';
+        if (txtEl) {
+          if (isStandaloneSolo) {
+            const safe = window.StandaloneGame?.canSaveSoloNow?.();
+            txtEl.innerHTML = safe
+              ? 'Прогресс в соло <b>автоматически сохранится</b> — вы сможете продолжить с этого места. Выйти в меню?'
+              : 'Сейчас идёт кат-сцена, погоня или мини-игра — сохранится только <b>последняя безопасная точка</b>. Выйти в меню?';
+          } else {
+            txtEl.innerHTML = 'Внимание: текущий прогресс прохождения будет <b>утерян</b>! Вы уверены, что хотите выйти?';
+          }
+        }
         exitConfirm.classList.remove('hidden');
       };
       exitConfirm.querySelector('.cancel').onclick = () => exitConfirm.classList.add('hidden');
       exitConfirm.querySelector('.danger').onclick = () => {
         exitConfirm.classList.add('hidden');
         this.closeAll();
+        try { window.StandaloneGame?.saveBeforeExit?.(); } catch (_) {}
         if (typeof window.stopPlay === 'function') window.stopPlay();
       };
 
@@ -1416,7 +1491,7 @@
             <input type="range" class="gm-slider" min="0" max="100" step="1" value="${Math.round(prefs.musicVol * 100)}" data-key="musicVol" ${hasMusic ? '' : 'disabled'}>
           </div>
 
-          <div class="gm-section">ИЗОБРАЖЕНИЕ</div>
+          <div class="gm-section">ИЗОБРАЖЕНИЕ И FPS</div>
 
           <div class="gm-setting-row">
             <div class="gm-setting-head">
@@ -1428,6 +1503,76 @@
             </div>
             <div class="gm-gamma-warn">Оригинальная яркость (100%) задумана для максимального погружения. Повышайте, только если на вашем экране плохо видно.</div>
             <input type="range" class="gm-slider" min="100" max="180" step="5" value="${Math.round(prefs.gamma)}" data-key="gamma">
+          </div>
+
+          <div class="gm-setting-row">
+            <div class="gm-setting-head">
+              <span>Профиль графики</span>
+              <b data-val="gfxPreset">${prefs.gfxPreset === 'high' ? 'Макс.' : (prefs.gfxPreset === 'medium' ? 'Баланс' : (prefs.gfxPreset === 'low' ? 'FPS' : 'Свой'))}</b>
+            </div>
+            <div class="gm-sub">Уменьшите при просадках FPS или микро-лагах</div>
+            <div class="gm-seg-group" id="gm-gfx-presets">
+              <button type="button" class="gm-seg-btn ${prefs.gfxPreset === 'high' ? 'active' : ''}" data-preset="high">Макс.</button>
+              <button type="button" class="gm-seg-btn ${prefs.gfxPreset === 'medium' ? 'active' : ''}" data-preset="medium">Баланс</button>
+              <button type="button" class="gm-seg-btn ${prefs.gfxPreset === 'low' ? 'active' : ''}" data-preset="low">FPS</button>
+            </div>
+          </div>
+
+          <div class="gm-setting-row">
+            <div class="gm-toggle-list">
+              <label class="gm-toggle-row">
+                <span class="gm-toggle-meta">
+                  <span class="gm-toggle-name">Тени</span>
+                  <span class="gm-sub">Мягкие тени стен и объектов</span>
+                </span>
+                <span class="gm-switch">
+                  <input type="checkbox" data-gfx-toggle="gfxShadows" ${prefs.gfxShadows !== false ? 'checked' : ''}>
+                  <span class="gm-switch-track"></span>
+                </span>
+              </label>
+              <label class="gm-toggle-row">
+                <span class="gm-toggle-meta">
+                  <span class="gm-toggle-name">Bloom (свечение)</span>
+                  <span class="gm-sub">Размытое ореол-свечение света</span>
+                </span>
+                <span class="gm-switch">
+                  <input type="checkbox" data-gfx-toggle="gfxBloom" ${prefs.gfxBloom !== false ? 'checked' : ''}>
+                  <span class="gm-switch-track"></span>
+                </span>
+              </label>
+              <label class="gm-toggle-row">
+                <span class="gm-toggle-meta">
+                  <span class="gm-toggle-name">Виньетка и зерно</span>
+                  <span class="gm-sub">Плёночный шум и затемнение краёв</span>
+                </span>
+                <span class="gm-switch">
+                  <input type="checkbox" data-gfx-toggle="gfxPostFx" ${prefs.gfxPostFx !== false ? 'checked' : ''}>
+                  <span class="gm-switch-track"></span>
+                </span>
+              </label>
+              <label class="gm-toggle-row">
+                <span class="gm-toggle-meta">
+                  <span class="gm-toggle-name">Цветофильтр</span>
+                  <span class="gm-sub">Контраст и насыщенность сцены</span>
+                </span>
+                <span class="gm-switch">
+                  <input type="checkbox" data-gfx-toggle="gfxColorFilter" ${prefs.gfxColorFilter !== false ? 'checked' : ''}>
+                  <span class="gm-switch-track"></span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="gm-setting-row">
+            <div class="gm-setting-head">
+              <span>Разрешение света</span>
+              <b data-val="gfxLightingScale">${prefs.gfxLightingScale === 1 ? '100%' : (prefs.gfxLightingScale === 0.65 ? '65%' : '45%')}</b>
+            </div>
+            <div class="gm-seg-group" id="gm-gfx-scale">
+              <button type="button" class="gm-seg-btn ${prefs.gfxLightingScale === 1 ? 'active' : ''}" data-scale="1">Высокое</button>
+              <button type="button" class="gm-seg-btn ${prefs.gfxLightingScale === 0.65 ? 'active' : ''}" data-scale="0.65">Среднее</button>
+              <button type="button" class="gm-seg-btn ${prefs.gfxLightingScale === 0.45 ? 'active' : ''}" data-scale="0.45">Низкое</button>
+            </div>
           </div>
 
           <div class="gm-section">УПРАВЛЕНИЕ</div>
@@ -1487,6 +1632,67 @@
           }
         };
       }
+
+      // Graphics presets & individual toggles
+      const syncGfxUi = () => {
+        const presetLbl = panel.querySelector('[data-val="gfxPreset"]');
+        if (presetLbl) {
+          presetLbl.textContent = prefs.gfxPreset === 'high' ? 'Макс.' : (prefs.gfxPreset === 'medium' ? 'Баланс' : (prefs.gfxPreset === 'low' ? 'FPS' : 'Свой'));
+        }
+        const scaleLbl = panel.querySelector('[data-val="gfxLightingScale"]');
+        if (scaleLbl) {
+          scaleLbl.textContent = prefs.gfxLightingScale === 1 ? '100%' : (prefs.gfxLightingScale === 0.65 ? '65%' : '45%');
+        }
+        panel.querySelectorAll('#gm-gfx-presets .gm-seg-btn').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.preset === prefs.gfxPreset);
+        });
+        panel.querySelectorAll('#gm-gfx-scale .gm-seg-btn').forEach(btn => {
+          btn.classList.toggle('active', Number(btn.dataset.scale) === Number(prefs.gfxLightingScale));
+        });
+        panel.querySelectorAll('[data-gfx-toggle]').forEach(chk => {
+          chk.checked = prefs[chk.dataset.gfxToggle] !== false;
+        });
+      };
+
+      panel.querySelectorAll('#gm-gfx-presets .gm-seg-btn').forEach(btn => {
+        btn.onclick = () => {
+          const pKey = btn.dataset.preset;
+          const pCfg = GFX_PRESETS[pKey];
+          if (!pCfg) return;
+          prefs.gfxPreset = pKey;
+          prefs.gfxShadows = pCfg.shadows;
+          prefs.gfxBloom = pCfg.bloom;
+          prefs.gfxPostFx = pCfg.postFx;
+          prefs.gfxColorFilter = pCfg.colorFilter;
+          prefs.gfxLightingScale = pCfg.lightingScale;
+          syncGfxUi();
+          this._savePrefs();
+          this._applyGraphicsChange();
+        };
+      });
+
+      panel.querySelectorAll('[data-gfx-toggle]').forEach(chk => {
+        chk.onchange = () => {
+          const key = chk.dataset.gfxToggle;
+          prefs[key] = !!chk.checked;
+          prefs.gfxPreset = this._detectGfxPreset(prefs);
+          syncGfxUi();
+          this._savePrefs();
+          this._applyGraphicsChange();
+        };
+      });
+
+      panel.querySelectorAll('#gm-gfx-scale .gm-seg-btn').forEach(btn => {
+        btn.onclick = () => {
+          const sc = Number(btn.dataset.scale);
+          if (sc !== 1 && sc !== 0.65 && sc !== 0.45) return;
+          prefs.gfxLightingScale = sc;
+          prefs.gfxPreset = this._detectGfxPreset(prefs);
+          syncGfxUi();
+          this._savePrefs();
+          this._applyGraphicsChange();
+        };
+      });
 
       // Control mode (hide "Клавиатура и мышь" selector on touch/mobile screens)
       const ctrlSlot = panel.querySelector('.gm-ctrl-slot');

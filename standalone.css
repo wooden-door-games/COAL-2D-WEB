@@ -605,6 +605,44 @@ body.standalone-game-mode #view {
   justify-content: flex-end;
   gap: 8px;
 }
+.sg-modal-actions-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.sg-save-meta {
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: #0f1116;
+  border: 1px solid #262b38;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: #9aa5b8;
+}
+.sg-save-meta strong {
+  color: #e2e8f0;
+  font-weight: 600;
+}
+.sg-btn-danger {
+  background: rgba(127, 29, 29, 0.28);
+  border-color: rgba(248, 113, 113, 0.48);
+  color: #fecaca;
+}
+.sg-btn-danger:hover:not(:disabled) {
+  background: rgba(153, 27, 27, 0.48);
+  border-color: #f87171;
+  color: #ffffff;
+}
+.sg-save-tag {
+  color: #86efac;
+  background: rgba(22, 101, 52, 0.32);
+  border: 1px solid rgba(74, 222, 128, 0.38);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.sg-save-tag.hidden { display: none !important; }
 
 /* GameMenu fixed safe-area positioning in standalone mode */
 body.standalone-game-mode #gm-root.gm-root {
@@ -786,7 +824,28 @@ body.standalone-game-mode:not(.playing) #gm-root.gm-root.gm-lobby-panel .gm-pane
   font-size: 11px;
   cursor: pointer;
 }
-.sg-dev-btn:hover { border-color: #60a5fa; background: #222c42; }
+.sg-dev-btn:hover:not(:disabled) { border-color: #60a5fa; background: #222c42; }
+.sg-dev-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.sg-dev-btn-wide { width: 100%; font-weight: 600; text-align: center; }
+.sg-dev-btn.is-ready {
+  border-color: #22c55e;
+  background: rgba(21, 128, 61, 0.28);
+  color: #dcfce7;
+}
+.sg-dev-btn.is-ready:hover:not(:disabled) {
+  border-color: #4ade80;
+  background: rgba(21, 128, 61, 0.44);
+  color: #ffffff;
+}
+.sg-dev-state {
+  font-size: 10px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  color: #64748b;
+}
+.sg-dev-state.is-ready {
+  color: #4ade80;
+  font-weight: 600;
+}
 .sg-dev-items {
   display: flex;
   flex-direction: column;
@@ -850,5 +909,3 @@ body.standalone-game-mode:not(.playing) #gm-root.gm-root.gm-lobby-panel .gm-pane
   color: #64748b;
   padding: 4px 2px;
 }
-
-

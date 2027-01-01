@@ -2218,6 +2218,9 @@ transition: {
     } else {
       this.banner.active = false;
     }
+    if (typeof Coop === 'undefined' || !Coop.active) {
+      try { window.StandaloneGame?.scheduleSoloSave?.(350); } catch (_) {}
+    }
     return switched;
   },
 
@@ -2273,31 +2276,43 @@ cancelSpawnPick() {
     if (typeof Coop !== 'undefined') Coop.reset(true);
     this.thoughtState.alpha = 0; this.thoughtState.forceUntil = 0; this.thoughtState.suppress = false;
     if (SpriteEditor.active) SpriteEditor.exit(true);
-    this.playtestInitialSnapshot = Level.undoSnapshot();
+    this.playtestInitialSnapshot = (opts && opts.pristineSnapshot) || Level.undoSnapshot();
     if (this._levelLastPlayerPos) this._levelLastPlayerPos.clear();
+
+    const resume = (opts && opts.resumeSave && typeof opts.resumeSave === 'object') ? opts.resumeSave : null;
+    if (resume && Array.isArray(resume.lastPosByLevel)) {
+      if (!this._levelLastPlayerPos) this._levelLastPlayerPos = new Map();
+      for (const entry of resume.lastPosByLevel) {
+        if (Array.isArray(entry) && entry[0] && entry[1]) {
+          this._levelLastPlayerPos.set(String(entry[0]), { ...entry[1] });
+        }
+      }
+    }
 
     const lvl = Level.getCurrentLevel();
     const spawn = Level.data.objects.find(o => o.type === 'playerSpawn');
     const cam = Level.data.camera, pCfg = Level.data.player || {}, p = this.play;
-p.x = customPos ? customPos.x : (spawn?.x || 0);
-    p.y = customPos ? customPos.y : (spawn?.y || 0);
-    p.camX = p.x; 
-    p.camY = p.y;
-    p.speed = pCfg.walkSpeed ?? 185;
-    p.zoom = cam.allowZoom ? Math.min(Math.max(cam.minZoom, cam.maxZoom), Math.max(Math.min(cam.minZoom, cam.maxZoom), cam.zoom)) : cam.zoom;
-    // Направление взгляда строго соответствует повороту спавна
-    p.angle = spawn ? ((spawn.rotation || 0) * Math.PI / 180) : 0;
+    const rp = resume?.player || null;
+    p.x = rp ? Number(rp.x || 0) : (customPos ? customPos.x : (spawn?.x || 0));
+    p.y = rp ? Number(rp.y || 0) : (customPos ? customPos.y : (spawn?.y || 0));
+    p.camX = rp && Number.isFinite(rp.camX) ? rp.camX : p.x;
+    p.camY = rp && Number.isFinite(rp.camY) ? rp.camY : p.y;
+    p.speed = (rp && Number.isFinite(rp.speed) && rp.speed > 0) ? rp.speed : (pCfg.walkSpeed ?? 185);
+    const defaultZoom = cam.allowZoom ? Math.min(Math.max(cam.minZoom, cam.maxZoom), Math.max(Math.min(cam.minZoom, cam.maxZoom), cam.zoom)) : cam.zoom;
+    p.zoom = (rp && Number.isFinite(rp.zoom) && rp.zoom > 0.1) ? rp.zoom : defaultZoom;
+    p.angle = (rp && Number.isFinite(rp.angle)) ? rp.angle : (spawn ? ((spawn.rotation || 0) * Math.PI / 180) : 0);
     p.targetAngle = p.angle;
     p.vx = 0; p.vy = 0;
     p._iceVx = 0; p._iceVy = 0; p._onIce = false; p._actualVx = 0; p._moveInputX = 0;
-    p.facing = Math.cos(p.angle) < -0.01 ? -1 : 1;
+    p.facing = (rp && (rp.facing === -1 || rp.facing === 1)) ? rp.facing : (Math.cos(p.angle) < -0.01 ? -1 : 1);
     p.grounded = false; p.coyoteTimer = 0; p.jumpBufferTimer = 0; p._prevJumpDown = false;
     p._stepDist = 0; p._prevGrounded = false; p._prevVy = 0; p._bobPhase = 0; p._bobAmp = 0; p._movingSide = false; p._squashX = 1; p._squashY = 1; p._lean = 0;
     p.ladderId = null; p._prevLadderKeyDown = false; p.ladderPromptInfo = null;
     p.sofaId = null; p.sofaSeatIdx = 1; p.sofaPromptInfo = null; p._prevStandKeyDown = false;
     p.activePromptObj = null; p.promptHoldTimer = 0;
     p.controlsEnabled = true; p.visible = true;
-    p.gravity = null; p.jumpForce = null; p.jumpMultiplier = 1;
+    p.gravity = null; p.jumpForce = null;
+    p.jumpMultiplier = (rp && Number.isFinite(rp.jumpMultiplier) && rp.jumpMultiplier > 0) ? rp.jumpMultiplier : 1;
     p.stuckToId = null; p.stuckLockControls = false; p.stuckOffsetX = 0; p.stuckOffsetY = 0;
     p.highestY = p.y; p.wrapBounds = null;
     p.camFollow = true; p.camMode = 'normal';
@@ -2358,29 +2373,46 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
       barsEnabled: false, barProgress: 0, manualBars: false, elapsed: 0, normalZoom: p.zoom, _playerStarts: {}
     });
     this.selectedIds.clear(); this.notifySelect();
-    ScriptEngine.resetPlaytestState?.();
-    if (typeof ScriptEngine !== 'undefined') {
-      ScriptEngine.runStats = { startedAt: Date.now(), interactions: 0 };
-    }
     if (typeof CoalEvents !== 'undefined' && CoalEvents.reset) {
       CoalEvents.reset();
     }
-    ScriptEngine.resetTweakGroupFlags?.();
-    ScriptEngine.resetRetroMinigameProgress?.();
-    ScriptEngine.resetGeneratorMinigameProgress?.();
-    if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startNetwork === 'function') {
-      Coop.startNetwork(this.play, opts.netTransport, opts.netMeta || {});
-    } else if (opts && opts.coop && typeof Coop !== 'undefined') {
-      Coop.start(this.play);
+    if (resume) {
+      ScriptEngine.importSoloState?.(resume.engineState);
+      const resInv = Array.isArray(resume.inventory) ? resume.inventory.map(it => ({ ...it })) : [];
+      const resSlot = Number.isInteger(resume.activeSlotIdx) ? resume.activeSlotIdx : -1;
+      const eqIt = (resSlot >= 0 && resInv[resSlot]) ? resInv[resSlot] : null;
+      if (this.battery) {
+        this.battery.on = !!(eqIt && eqIt.on);
+        if (eqIt && typeof eqIt.charge === 'number') this.battery.shown = eqIt.charge;
+      }
+      if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startNetwork === 'function') {
+        Coop.startNetwork(this.play, opts.netTransport, opts.netMeta || {});
+      } else if (opts && opts.coop && typeof Coop !== 'undefined') {
+        Coop.start(this.play);
+      }
+      ScriptEngine.start({ preservedInventory: resInv, preservedActiveSlotIdx: resSlot, isResume: true });
+    } else {
+      ScriptEngine.resetPlaytestState?.();
+      if (typeof ScriptEngine !== 'undefined') {
+        ScriptEngine.runStats = { startedAt: Date.now(), interactions: 0 };
+      }
+      ScriptEngine.resetTweakGroupFlags?.();
+      ScriptEngine.resetRetroMinigameProgress?.();
+      ScriptEngine.resetGeneratorMinigameProgress?.();
+      if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startNetwork === 'function') {
+        Coop.startNetwork(this.play, opts.netTransport, opts.netMeta || {});
+      } else if (opts && opts.coop && typeof Coop !== 'undefined') {
+        Coop.start(this.play);
+      }
+      ScriptEngine.start();
     }
-    ScriptEngine.start();
     if (typeof FX !== 'undefined') {
       if (FX._dirty || (FX._dirtyLights && FX._dirtyLights.size > 0)) FX._dirtyLightsImmediate = true;
     }
     this.invalidateScene();
 
     // Запуск красивого вступительного баннера (если не отключён instantTransition)
-    if (!lvl?.instantTransition) this.showLevelBanner(lvl.header || lvl.name, lvl.subtext || '');
+    if (!resume && !lvl?.instantTransition) this.showLevelBanner(lvl.header || lvl.name, lvl.subtext || '');
   },
 
   getStartLevelName() {
@@ -2411,6 +2443,9 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
     if (typeof GameUI !== 'undefined' && GameUI.close) GameUI.close(true);
     if (typeof VFX !== 'undefined' && VFX.clear) VFX.clear();
     if (this._levelLastPlayerPos) this._levelLastPlayerPos.clear();
+    if (typeof Coop === 'undefined' || !Coop.active) {
+      try { window.StandaloneGame?.clearSoloSave?.(); } catch (_) {}
+    }
 
     // Восстанавливаем исходный снимок редактора, чтобы все изменённые объекты/двери/доски вернулись в начало
     if (this.playtestInitialSnapshot) {
@@ -4063,9 +4098,17 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
   allFlashlightBeams() {
     if (typeof Coop === 'undefined' || !Coop.active) {
       const b = this.flashlightBeam();
-      return b ? [b] : [];
+      const scratch = this._soloBeamScratch || (this._soloBeamScratch = []);
+      if (b) {
+        scratch[0] = b;
+        scratch.length = 1;
+      } else {
+        scratch.length = 0;
+      }
+      return scratch;
     }
-    const out = [];
+    const out = this._coopBeamScratch || (this._coopBeamScratch = []);
+    out.length = 0;
     const liveId = Coop.getContextPlayerId();
     const viewerId = this._splitViewingPlayerId || liveId;
     const viewerLvlId = Coop.players.get(viewerId)?.levelId || Level.data?.currentLevelId;
@@ -4141,8 +4184,11 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
   // Проверка касания триггеров onTouched / onTouchBegin / onTouchEnd игроком
   checkTouchTriggers() {
     const p = this.play, sc = this.scene();
-    const prevTouching = p._touchingIds || new Set();
-    const nowTouching = new Set();
+    if (!p._touchingBufA) p._touchingBufA = new Set();
+    if (!p._touchingBufB) p._touchingBufB = new Set();
+    const prevTouching = p._touchingIds || p._touchingBufA;
+    const nowTouching = prevTouching === p._touchingBufA ? p._touchingBufB : p._touchingBufA;
+    nowTouching.clear();
     const hits = this._queryBounds(sc, p.x - p.r - 4, p.y - p.r - 4, p.x + p.r + 4, p.y + p.r + 4, this._auxScratch, false);
     const DEG2RAD = Math.PI / 180;
     for (let i = 0; i < hits.length; i++) {
@@ -6562,8 +6608,21 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
     return this._batchPlan = { key: planKey, steps, unlitGrid, unlitCells, unlitDirect, unlitBatchCount };
   },
 
-  _computeChunkSig(items, fx, playing, v) {
-    let sig = fx ? `${FX._lightPosVer || 0}|${v.shadows}|${v.shadowDist}|${v.shadowBlur}|` : 'U|';
+  _getCellLightSig(bx0, by0, bx1, by1, fxLights, shadowsOn) {
+    if (!shadowsOn || !fxLights || !fxLights.length) return '0';
+    let s = '';
+    for (let i = 0; i < fxLights.length; i++) {
+      const L = fxLights[i];
+      if (!L || L.visible === false || L.light?.enabled === false || (L.light?.intensity ?? 1) <= 0.004 || (L.light?.radius ?? 0) <= 0) continue;
+      const rLim = L.light.radius * 1.45;
+      if (L.x + rLim < bx0 || L.x - rLim > bx1 || L.y + rLim < by0 || L.y - rLim > by1) continue;
+      s += `${L.id}:${Math.round(L.x * 2)},${Math.round(L.y * 2)},${Math.round(L.light.radius)};`;
+    }
+    return s || '0';
+  },
+
+  _computeChunkSig(items, fx, playing, v, lightSig = '0', shadowsOn = true) {
+    let sig = (fx && shadowsOn) ? `${lightSig}|${v.shadows}|${v.shadowDist}|${v.shadowBlur}|` : 'U|';
     sig += playing ? 'P|' : 'E|';
     for (let i = 0; i < items.length; i++) {
       const o = items[i].o;
@@ -6581,14 +6640,20 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
 
   _drawBatchGrid(c, grid, cells, bandId, viewBounds, zoom, fx, fxLights, playing, showDev, sc, occs, v) {
     const CHUNK = 512;
+    const gfx = (typeof GameMenu !== 'undefined' && typeof GameMenu.getGraphicsSettings === 'function')
+      ? GameMenu.getGraphicsSettings()
+      : null;
+    const shadowsOn = !!(fx && v.shadows > 0 && (!gfx || gfx.shadows !== false));
+    const gfxScale = gfx ? (gfx.lightingScale || 1) : 1;
     const baseTierScale = zoom <= 0.65 ? 1 : (zoom <= 2.2 ? 2 : 4);
-    const shadowPad = fx && v.shadows > 0 ? Math.ceil((v.shadowDist || 5) * 1.5 + (v.shadowBlur || 7) * 2 + 6) : 2;
+    const shadowPad = shadowsOn ? Math.ceil((v.shadowDist || 5) * 1.5 + (v.shadowBlur || 7) * 2 + 6) : 2;
     const bleedMargin = 200 + shadowPad;
     const gx0 = Math.floor((viewBounds.minX - bleedMargin) / CHUNK);
     const gx1 = Math.floor((viewBounds.maxX + bleedMargin) / CHUNK);
     const gy0 = Math.floor((viewBounds.minY - bleedMargin) / CHUNK);
     const gy1 = Math.floor((viewBounds.maxY + bleedMargin) / CHUNK);
-    const checkedVer = `${sc.levelId}|${sc.ver}|${this._dragExcludeVer}|${this._scriptDynamicVer}|${fx ? (FX._lightPosVer || 0) : 0}|${fx ? `${v.shadows}|${v.shadowDist}|${v.shadowBlur}` : ''}|${playing ? 1 : 0}|${showDev ? 1 : 0}|${bandId}`;
+    const lightSigBase = shadowsOn ? (FX._lightPosVer || 0) : 0;
+    const checkedVer = `${sc.levelId}|${sc.ver}|${this._dragExcludeVer}|${this._scriptDynamicVer}|${shadowsOn ? `${v.shadows}|${v.shadowDist}|${v.shadowBlur}` : 'ns'}|${playing ? 1 : 0}|${showDev ? 1 : 0}|${bandId}|${gfxScale}`;
 
     const prevSmooth = c.imageSmoothingEnabled;
     const prevQuality = 'imageSmoothingQuality' in c ? c.imageSmoothingQuality : undefined;
@@ -6597,6 +6662,20 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
     const maxViewCells = (gx1 - gx0 + 1) * (gy1 - gy0 + 1);
     const useCellsIter = !!(cells && cells.length <= maxViewCells);
     const isZoomingNow = typeof FX !== 'undefined' && FX.isZooming && FX.isZooming();
+
+    const drawDirectItems = (items) => {
+      for (let i = 0; i < items.length; i++) {
+        const o = items[i].o;
+        if (o.type === 'sign') {
+          this.drawSignObject(c, o, zoom, true);
+        } else {
+          c.save();
+          if (shadowsOn && o.castShadow !== false) FX.applyShadow(c, o, zoom, fxLights);
+          this.drawSpriteObject(c, o, zoom, true);
+          c.restore();
+        }
+      }
+    };
 
     const renderCell = (cl) => {
       const items = cl && cl.items;
@@ -6623,15 +6702,17 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
       let tierScale = hasSmooth
         ? (isMobileMem ? (zoom <= 1.2 ? 1 : 2) : (zoom <= 1.5 ? 2 : (zoom <= 3.5 ? 4 : (zoom <= 7.5 ? 8 : 16))))
         : (isMobileMem ? Math.min(2, baseTierScale) : baseTierScale);
+      if (gfxScale < 0.6) tierScale = 1;
+      else if (gfxScale < 0.9 && tierScale > 2) tierScale = 2;
       while (tierScale > 1 && (Math.max(bwW, bwH) * tierScale > maxDim || (bwW * tierScale) * (bwH * tierScale) > (isMobileMem ? 2097152 : 16777216))) {
         tierScale >>= 1;
       }
 
       const cellKey = cl.keyStr || `${cl.gx},${cl.gy}`;
-      const cacheKey = `${sc.levelId}|${bandId}|${cellKey}|s${tierScale}|${fx ? 'L' : 'U'}`;
+      const cacheKey = `${sc.levelId}|${bandId}|${cellKey}|s${tierScale}|${shadowsOn ? 'L' : 'U'}`;
       let entry = this._chunkBitmaps.get(cacheKey);
       if (!entry && isZoomingNow && tierScale !== 2) {
-        const fallbackKey = `${sc.levelId}|${bandId}|${cellKey}|s2|${fx ? 'L' : 'U'}`;
+        const fallbackKey = `${sc.levelId}|${bandId}|${cellKey}|s2|${shadowsOn ? 'L' : 'U'}`;
         const fb = this._chunkBitmaps.get(fallbackKey);
         if (fb && fb.checkedVer === checkedVer) {
           c.imageSmoothingEnabled = hasSmooth && zoom >= 0.75;
@@ -6644,32 +6725,37 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
         this._chunkBitmaps.set(cacheKey, entry);
       }
 
-      if (!entry || entry.checkedVer !== checkedVer) {
-        const itemSig = this._computeChunkSig(items, fx, playing, v);
+      const lightFresh = !shadowsOn || (entry && entry.lightPosVer === lightSigBase);
+      if (!entry || entry.checkedVer !== checkedVer || !lightFresh) {
+        const cellLightSig = this._getCellLightSig(bx0, by0, bx1, by1, fxLights, shadowsOn);
+        const itemSig = this._computeChunkSig(items, fx, playing, v, cellLightSig, shadowsOn);
         if (entry && entry.itemSig === itemSig) {
           entry.checkedVer = checkedVer;
+          entry.lightPosVer = lightSigBase;
         } else {
+          // Per-frame chunk build budget: avoid hitching when camera reveals many new chunks at once
+          const builds = this._chunkBuildsThisFrame || 0;
+          const elapsed = this._frameRenderStartMs ? (performance.now() - this._frameRenderStartMs) : 0;
+          if (builds >= 2 && elapsed > 4.5) {
+            if (entry && entry.cv) {
+              c.imageSmoothingEnabled = hasSmooth;
+              c.drawImage(entry.cv, entry.x0, entry.y0, entry.bw, entry.bh);
+            } else {
+              drawDirectItems(items);
+            }
+            return;
+          }
           const pxW = Math.max(1, Math.round(bwW * tierScale));
           const pxH = Math.max(1, Math.round(bwH * tierScale));
           let cv = entry ? entry.cv : this._getChunkCanvas(pxW, pxH);
           if (cv.width !== pxW || cv.height !== pxH) { cv.width = pxW; cv.height = pxH; }
           const cx = cv.getContext('2d');
           if (!cx) {
-            // Mobile Safari canvas memory limit fallback: draw items directly without caching
             if (!entry) { cv.width = 0; cv.height = 0; }
-            for (let i = 0; i < items.length; i++) {
-              const o = items[i].o;
-              if (o.type === 'sign') {
-                this.drawSignObject(c, o, zoom, true);
-              } else {
-                c.save();
-                if (fx && o.castShadow !== false) FX.applyShadow(c, o, zoom, fxLights);
-                this.drawSpriteObject(c, o, zoom, true);
-                c.restore();
-              }
-            }
+            drawDirectItems(items);
             return;
           }
+          this._chunkBuildsThisFrame = builds + 1;
           cx.setTransform(1, 0, 0, 1, 0, 0);
           cx.clearRect(0, 0, pxW, pxH);
           cx.save();
@@ -6683,7 +6769,7 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
               this.drawSignObject(cx, o, tierScale, true);
             } else {
               cx.save();
-              if (fx && o.castShadow !== false) FX.applyShadow(cx, o, tierScale, fxLights);
+              if (shadowsOn && o.castShadow !== false) FX.applyShadow(cx, o, tierScale, fxLights);
               this.drawSpriteObject(cx, o, tierScale, true);
               cx.restore();
             }
@@ -6698,12 +6784,13 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
               if (oldest && oldest.cv) this._releaseChunkCanvas(oldest.cv);
               this._chunkBitmaps.delete(oldestKey);
             }
-            entry = { cv, x0: bx0, y0: by0, bw: bwW, bh: bwH, itemSig, checkedVer };
+            entry = { cv, x0: bx0, y0: by0, bw: bwW, bh: bwH, itemSig, checkedVer, lightPosVer: lightSigBase };
             this._chunkBitmaps.set(cacheKey, entry);
           } else {
             entry.x0 = bx0; entry.y0 = by0; entry.bw = bwW; entry.bh = bwH;
             entry.itemSig = itemSig;
             entry.checkedVer = checkedVer;
+            entry.lightPosVer = lightSigBase;
           }
         }
       }
@@ -6960,6 +7047,8 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
       this._renderCoopSplit();
       return;
     }
+    this._chunkBuildsThisFrame = 0;
+    this._frameRenderStartMs = performance.now();
     this._drawCalls = 0;
     this._syncDrawCallHook();
     this._countingDrawCalls = !!this.showDebugInfo;
@@ -8428,11 +8517,14 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
 
   // Предрасчёт чанков для структуры (пол и стены с рёбрами рендерятся в ленивые offscreen-чанки без потери чёткости)
   _drawList(prep, isSideView = (typeof Level !== 'undefined' && Level.isSideView?.())) {
-    if (prep._dl && prep._dl.isSideView === isSideView) return prep._dl;
-    if (prep._dl && prep._dl.dispose) prep._dl.dispose();
     const CHUNK = 512;
     const isMobileMem = !!(this._isTouchDevice && this._isTouchDevice());
-    const SCALE = isMobileMem ? 1 : 2; // 1x on mobile cuts canvas RAM 4x (prevents Safari null getContext)
+    const gfxScale = (typeof GameMenu !== 'undefined' && typeof GameMenu.getGraphicsSettings === 'function')
+      ? (GameMenu.getGraphicsSettings().lightingScale || 1)
+      : 1;
+    const SCALE = (isMobileMem || gfxScale <= 0.65) ? 1 : 2;
+    if (prep._dl && prep._dl.isSideView === isSideView && prep._dl.scale === SCALE) return prep._dl;
+    if (prep._dl && prep._dl.dispose) prep._dl.dispose();
     const MAX_DL_CHUNKS = isMobileMem ? 40 : 160;
     const PAD = 1;   // 1 world-unit перехлёст между чанками убирает чёрные полосы/щели на швах при дробном зуме
 
@@ -8545,7 +8637,7 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
     };
 
     return prep._dl = {
-      isSideView, floors, edges, CHUNK,
+      isSideView, scale: SCALE, floors, edges, CHUNK,
       getFloorChunk: (key) => getChunkCanvas(floorBuckets, floorChunks, key, (cx, b) => {
         for (const f of b.items) {
           if (f.isIce && typeof drawIceCell === 'function') {
@@ -10689,9 +10781,18 @@ p.x = customPos ? customPos.x : (spawn?.x || 0);
     const gammaPct = (this.mode === 'play' && typeof GameMenu !== 'undefined' && typeof GameMenu.getGamma === 'function')
       ? GameMenu.getGamma()
       : 100;
+    const gfx = (typeof GameMenu !== 'undefined' && typeof GameMenu.getGraphicsSettings === 'function')
+      ? GameMenu.getGraphicsSettings()
+      : null;
+    const useColorFilter = !gfx || gfx.colorFilter !== false;
     const gammaBoost = Math.max(0, (gammaPct - 100) / 100);
-    const effBright = Math.round((Number(v.brightness) || 100) * (1 + gammaBoost * 0.42));
-    const filterStr = graded ? `brightness(${effBright}%) contrast(${v.contrast}%) saturate(${v.saturation}%)` : 'none';
+    const baseBright = Number(v.brightness) || 100;
+    const effBright = Math.round(baseBright * (1 + gammaBoost * 0.42));
+    const effContrast = useColorFilter ? (Number(v.contrast) || 100) : 100;
+    const effSat = useColorFilter ? (Number(v.saturation) || 100) : 100;
+    const filterStr = (graded && (effBright !== 100 || effContrast !== 100 || effSat !== 100))
+      ? `brightness(${effBright}%) contrast(${effContrast}%) saturate(${effSat}%)`
+      : 'none';
     if (this._cachedFilter !== filterStr) {
       this._cachedFilter = filterStr;
       this.cv.style.filter = filterStr;

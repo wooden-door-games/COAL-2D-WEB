@@ -830,6 +830,19 @@
       );
     },
 
+    isSequenceActive() {
+      return !!(
+        this.isChoiceOrEndingOpen() ||
+        _bossState ||
+        _flashAnim ||
+        _pendingWhiteFadeOut ||
+        _irisRaf ||
+        _activeChases.size > 0 ||
+        _activeTweens.size > 0 ||
+        _activeTrembles.size > 0
+      );
+    },
+
     isBlocking() {
       return this.isChoiceOrEndingOpen();
     },
