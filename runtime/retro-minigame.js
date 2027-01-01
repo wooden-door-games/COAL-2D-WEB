@@ -2014,6 +2014,10 @@
           || (typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 || 'ontouchstart' in window));
         tcWrap.classList.toggle('hidden', !isTouchNow);
       }
+      if (typeof Viewport !== 'undefined' && Viewport.syncTouchControls
+        && !(typeof Coop !== 'undefined' && Coop.isSplitScreen?.())) {
+        Viewport.syncTouchControls(true);
+      }
       SFX.unlock();
       const ownerId = opts?.playerId || ((typeof Coop !== 'undefined' && Coop.active) ? Coop.getContextPlayerId() : 'host');
       const termId = String(opts?.terminalId || '__default__');

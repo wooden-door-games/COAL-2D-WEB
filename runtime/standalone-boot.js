@@ -1337,6 +1337,8 @@
           && !(typeof Coop !== 'undefined' && Coop.isSplitScreen?.());
         if (!terminalCoversAll) {
           Viewport.render?.();
+        } else {
+          Viewport.syncTouchControls?.(true);
         }
       }
     }

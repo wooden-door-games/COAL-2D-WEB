@@ -1060,9 +1060,13 @@ transition: {
   },
 
   syncTouchControls(widgetBlocking = false) {
+    const retroCovering = typeof RetroMinigameUI !== 'undefined'
+      && RetroMinigameUI.active
+      && !(typeof Coop !== 'undefined' && Coop.isSplitScreen?.());
     const show = this.mode === 'play'
       && this._isTouchDevice()
       && !widgetBlocking
+      && !retroCovering
       && !this.transition.active
       && !this.trainCrash.active
       && !(typeof CoalEvents !== 'undefined' && CoalEvents.isChoiceOrEndingOpen?.());
