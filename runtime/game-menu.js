@@ -162,6 +162,8 @@
     awardAll(id) {
       const needle = String(id || '').trim();
       if (!needle) return false;
+      const def = this.resolveAchievement(needle);
+      const canonicalId = def ? def.id : needle;
       let awardedAny = false;
       if (typeof Coop !== 'undefined' && Coop.active && Coop.players && Coop.players.size > 0) {
         Coop.players.forEach((rec, pid) => {
@@ -171,6 +173,9 @@
         });
       } else {
         awardedAny = this.award(needle, 'solo');
+        if (typeof Coop !== 'undefined' && Coop.stageActive && typeof Coop.broadcastAchievementAll === 'function') {
+          Coop.broadcastAchievementAll(canonicalId);
+        }
       }
       return awardedAny;
     },
@@ -534,7 +539,7 @@
       const btn = this._root.querySelector('[data-gm="chat"]');
       if (!btn) return;
       const badge = btn.querySelector('[data-gm-chat-badge]');
-      const coopOn = typeof Coop !== 'undefined' && Coop.active;
+      const coopOn = typeof Coop !== 'undefined' && (Coop.active || Coop.stageActive);
       if (coopOn) {
         btn.disabled = false;
         btn.removeAttribute('aria-disabled');
@@ -565,7 +570,8 @@
       const btn = this._root.querySelector('[data-gm="inventory"]');
       if (!btn) return;
       const isTouch = this._isTouchScreen();
-      btn.classList.toggle('hidden', !isTouch);
+      const isSpec = typeof Coop !== 'undefined' && Coop.isLocalSpectator?.();
+      btn.classList.toggle('hidden', !isTouch || !!isSpec);
       btn.classList.toggle('active', this._activePanel === 'inventory');
       const dot = btn.querySelector('[data-gm-inv-dot]');
       if (dot) {

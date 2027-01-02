@@ -903,3 +903,11 @@ body.standalone-game-mode:not(.playing) #gm-root.gm-root.gm-lobby-panel .gm-pane
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Stage Broadcast standalone positioning */
+body.standalone-game-mode .coop-net-pill {
+  display: none !important;
+}
+body.stage-active .coop-chat-wrap {
+  top: max(54px, calc(env(safe-area-inset-top, 0px) + 52px));
+}

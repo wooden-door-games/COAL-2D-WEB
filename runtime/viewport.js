@@ -147,6 +147,7 @@ transition: {
       this.camCutscene.active ||
       (typeof RetroMinigameUI !== 'undefined' && RetroMinigameUI.isBlocking()) ||
       (typeof GeneratorMinigameUI !== 'undefined' && GeneratorMinigameUI.isBlocking()) ||
+      (typeof Coop !== 'undefined' && Coop.isLocalSpectator?.()) ||
       (typeof Coop !== 'undefined' && Coop.active && (
         Coop.isConfirmBlockingFor?.(Coop.activePlayerId) ||
         Coop.isSpectating?.(Coop.activePlayerId)
@@ -328,7 +329,7 @@ transition: {
   _releaseChunkCanvas(cv) {
     if (!cv) return;
     if (!this._canvasPool) this._canvasPool = [];
-    const maxPool = this._isTouchDevice?.() ? 16 : 128;
+    const maxPool = this._isTouchDevice?.() ? 12 : 128;
     if (this._canvasPool.length < maxPool) {
       this._canvasPool.push(cv);
     } else {
@@ -1069,6 +1070,7 @@ transition: {
       && !retroCovering
       && !this.transition.active
       && !this.trainCrash.active
+      && !(typeof Coop !== 'undefined' && Coop.isLocalSpectator?.())
       && !(typeof CoalEvents !== 'undefined' && CoalEvents.isChoiceOrEndingOpen?.());
 
     if (!show) {
@@ -1587,8 +1589,7 @@ transition: {
 
     if (this.pickingSpawn && e.button === 0 && !this.spaceDown) {
       if (this.collides(w.x, w.y, this.play.r)) return; // нельзя спавниться внутри стены
-      if (this.pickingSpawnCoop) startCoopPlay(w);
-      else startPlay(w);
+      startPlay(w);
       return;
     }
 
@@ -2267,7 +2268,7 @@ cancelSpawnPick() {
 
 
   startCoopPlay(customPos = null) {
-    return this.startPlay(customPos, { coop: true });
+    return this.startPlay(customPos);
   },
 
   startPlay(customPos = null, opts = {}) {
@@ -2372,12 +2373,15 @@ cancelSpawnPick() {
     ScriptEngine.resetTweakGroupFlags?.();
     ScriptEngine.resetRetroMinigameProgress?.();
     ScriptEngine.resetGeneratorMinigameProgress?.();
-    if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startNetwork === 'function') {
+    if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startStage === 'function') {
+      Coop.startStage(this.play, opts.netTransport, opts.netMeta || {});
+    } else if (opts && opts.netTransport && typeof Coop !== 'undefined' && typeof Coop.startNetwork === 'function') {
       Coop.startNetwork(this.play, opts.netTransport, opts.netMeta || {});
-    } else if (opts && opts.coop && typeof Coop !== 'undefined') {
-      Coop.start(this.play);
     }
-    ScriptEngine.start();
+    const isStageSpectator = typeof Coop !== 'undefined' && Coop.stageActive && !Coop.isLocalController?.();
+    if (!isStageSpectator) {
+      ScriptEngine.start();
+    }
     if (typeof FX !== 'undefined') {
       if (FX._dirty || (FX._dirtyLights && FX._dirtyLights.size > 0)) FX._dirtyLightsImmediate = true;
     }
@@ -4258,6 +4262,13 @@ cancelSpawnPick() {
       } else {
         collectRider(null, this.play, true);
       }
+    }
+    if (this.mode === 'play' && typeof Coop !== 'undefined' && Coop.isLocalSpectator?.()) {
+      Coop.stepStageMirror?.();
+      if (typeof this.play?.skinAnim === 'number' && this.play._movingSide) {
+        this.play.skinAnim += dt;
+      }
+      return;
     }
     if (typeof ScriptEngine !== 'undefined' && ScriptEngine.updateTweens) ScriptEngine.updateTweens();
     if (this.mode === 'play' && !this.transition.active && !this.trainCrash.active && typeof ScriptEngine !== 'undefined' && ScriptEngine.updateFrame) {
@@ -6364,8 +6375,9 @@ cancelSpawnPick() {
           ? Level.getTeleportPartner(promptObj)
           : Level.data.objects.find(o => o.id !== promptObj.id && o.type === 'teleportPoint' && o.teleportPairId && o.teleportPairId === promptObj.teleportPairId);
 
-        if (targetPoint) {
+        if (targetPoint && Number.isFinite(targetPoint.x) && Number.isFinite(targetPoint.y)) {
           const tp = this.play;
+          const jumpDist = Math.hypot(targetPoint.x - tp.x, targetPoint.y - tp.y);
           tp.x = targetPoint.x;
           tp.y = targetPoint.y;
           tp.camX = targetPoint.x;
@@ -6374,9 +6386,24 @@ cancelSpawnPick() {
           tp.vy = 0;
           tp._iceVx = 0;
           tp._iceVy = 0;
-
+          tp.moveTarget = null;
+          tp.moveRing = null;
+          tp._playPointerDown = false;
+          tp._stuckTime = 0;
+          tp.stuckToId = null;
+          tp.stuckLockControls = false;
+          tp.ladderId = null;
+          tp.sofaId = null;
           tp.promptHoldTimer = 0;
           if (tp.keys) tp.keys[(promptObj.prompt?.keyCode || 'E').toLowerCase()] = false;
+          this._releaseTouchHold?.();
+          if (this._isTouchDevice?.() && jumpDist > 1200) {
+            this._clearRenderBatches();
+          }
+          if (typeof FX !== 'undefined' && (FX._dirty || (FX._dirtyLights && FX._dirtyLights.size > 0))) {
+            FX._dirtyLightsImmediate = true;
+          }
+          this.invalidateScene?.();
 
           if (typeof ScriptEngine !== 'undefined' && Level.data.audio.some(a => a.name === 'teleport')) {
             ScriptEngine.executeScript({ source: 'Audio.play("teleport", { scope = "local" })', name: 'sys' });
@@ -6667,13 +6694,13 @@ cancelSpawnPick() {
       const bwW = Math.max(1, bx1 - bx0);
       const bwH = Math.max(1, by1 - by0);
       const isMobileMem = !!(this._isTouchDevice && this._isTouchDevice());
-      const maxDim = isMobileMem ? 1536 : 4096;
+      const maxDim = isMobileMem ? 1024 : 4096;
       let tierScale = hasSmooth
         ? (isMobileMem ? (zoom <= 1.2 ? 1 : 2) : (zoom <= 1.5 ? 2 : 4))
         : (isMobileMem ? Math.min(2, baseTierScale) : Math.min(4, baseTierScale));
       if (gfxScale < 0.6) tierScale = 1;
       else if (gfxScale < 0.9 && tierScale > 2) tierScale = 2;
-      while (tierScale > 1 && (Math.max(bwW, bwH) * tierScale > maxDim || (bwW * tierScale) * (bwH * tierScale) > (isMobileMem ? 2097152 : 16777216))) {
+      while (tierScale > 1 && (Math.max(bwW, bwH) * tierScale > maxDim || (bwW * tierScale) * (bwH * tierScale) > (isMobileMem ? 1048576 : 16777216))) {
         tierScale >>= 1;
       }
 
@@ -6719,8 +6746,12 @@ cancelSpawnPick() {
           let cv = entry ? entry.cv : this._getChunkCanvas(pxW, pxH);
           if (cv.width !== pxW || cv.height !== pxH) { cv.width = pxW; cv.height = pxH; }
           const cx = cv.getContext('2d');
-          if (!cx) {
+          if (!cx || cx.isContextLost?.()) {
             if (!entry) { cv.width = 0; cv.height = 0; }
+            else {
+              this._chunkBitmaps.delete(cacheKey);
+              if (entry.cv) { entry.cv.width = 0; entry.cv.height = 0; }
+            }
             drawDirectItems(items);
             return;
           }
@@ -6746,7 +6777,7 @@ cancelSpawnPick() {
           cx.restore();
 
           if (!entry) {
-            const maxChunks = isMobileMem ? 48 : 128;
+            const maxChunks = isMobileMem ? 24 : 128;
             while (this._chunkBitmaps.size >= maxChunks) {
               const oldestKey = this._chunkBitmaps.keys().next().value;
               const oldest = this._chunkBitmaps.get(oldestKey);
@@ -8495,7 +8526,7 @@ cancelSpawnPick() {
     const SCALE = (isMobileMem || gfxScale <= 0.65) ? 1 : 2;
     if (prep._dl && prep._dl.isSideView === isSideView && prep._dl.scale === SCALE) return prep._dl;
     if (prep._dl && prep._dl.dispose) prep._dl.dispose();
-    const MAX_DL_CHUNKS = isMobileMem ? 40 : 160;
+    const MAX_DL_CHUNKS = isMobileMem ? 24 : 160;
     const PAD = 1;   // 1 world-unit перехлёст между чанками убирает чёрные полосы/щели на швах при дробном зуме
 
     const floors = prep.floors.map(f => {
@@ -8593,11 +8624,12 @@ cancelSpawnPick() {
       cv.width = Math.max(1, Math.round(bw * SCALE));
       cv.height = Math.max(1, Math.round(bh * SCALE));
       const cx = cv.getContext('2d');
-      if (!cx) {
+      if (!cx || cx.isContextLost?.()) {
         cv.width = 0; cv.height = 0;
-        cacheMap.set(key, null);
         return null;
       }
+      cx.setTransform(1, 0, 0, 1, 0, 0);
+      cx.clearRect(0, 0, cv.width, cv.height);
       cx.scale(SCALE, SCALE);
       cx.translate(-x0, -y0);
       drawFn(cx, b);
@@ -8619,6 +8651,19 @@ cancelSpawnPick() {
         }
         for (const e of b.extra) { cx.fillStyle = e.c; cx.fillRect(e.x, e.y, e.w, e.h); }
       }),
+      drawFloorBucketDirect: (ctx, key) => {
+        const b = floorBuckets.get(key);
+        if (!b || !b.hasCore) return;
+        for (const f of b.items) {
+          if (f.isIce && typeof drawIceCell === 'function') {
+            drawIceCell(ctx, f.x, f.y, f.s, f.baseC, f.alt, isSideView);
+          } else {
+            ctx.fillStyle = f.c;
+            ctx.fillRect(f.x, f.y, f.s + 0.08, f.s + 0.08);
+          }
+        }
+        for (const e of b.extra) { ctx.fillStyle = e.c; ctx.fillRect(e.x, e.y, e.w, e.h); }
+      },
       getWallChunk: (key) => getChunkCanvas(wallBuckets, wallChunks, key, (cx, b) => {
         for (const w of b.items) { cx.fillStyle = w.c; cx.fillRect(w.x, w.y, w.s + 0.08, w.s + 0.08); }
         for (const e of b.extra) { cx.fillStyle = e.c; cx.fillRect(e.x, e.y, e.w, e.h); }
@@ -8710,8 +8755,10 @@ cancelSpawnPick() {
     c.imageSmoothingEnabled = false;
     for (let gy = gy0; gy <= gy1; gy++) {
       for (let gx = gx0; gx <= gx1; gx++) {
-        const ch = dl.getFloorChunk(`${gx},${gy}`);
-        if (ch) c.drawImage(ch.cv, ch.x, ch.y, ch.w, ch.h);
+        const key = `${gx},${gy}`;
+        const ch = dl.getFloorChunk(key);
+        if (ch && ch.cv && ch.cv.width > 0) c.drawImage(ch.cv, ch.x, ch.y, ch.w, ch.h);
+        else if (dl.drawFloorBucketDirect) dl.drawFloorBucketDirect(c, key);
       }
     }
     c.imageSmoothingEnabled = prevSmooth;

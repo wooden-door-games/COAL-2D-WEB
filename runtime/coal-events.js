@@ -847,6 +847,86 @@
       return this.isChoiceOrEndingOpen();
     },
 
+    isBossActive() {
+      return !!_bossState;
+    },
+
+    exportEndingState() {
+      const teVisible = !!(_trueEndEl && !_trueEndEl.classList.contains('hidden'));
+      const endVisible = !!(_endingEl && !_endingEl.classList.contains('hidden'));
+      if (!teVisible && !endVisible) return null;
+      if (endVisible) {
+        return {
+          kind: 'ending',
+          title: _endingEl.querySelector('.ce-ending-heading')?.textContent || 'ИГРА ЗАВЕРШЕНА',
+          endingName: _endingEl.querySelector('.ce-ending-accent')?.textContent || '',
+          vals: Array.from(_endingEl.querySelectorAll('.ce-ending-val.ce-mono')).map(el => el.textContent || '')
+        };
+      }
+      return {
+        kind: 'true_intro',
+        teaserText: _trueEndEl.querySelector('.ce-te-teaser')?.textContent || '',
+        teaserVisible: !!_trueEndEl.querySelector('.ce-te-teaser')?.classList.contains('is-visible'),
+        titleText: _trueEndEl.querySelector('.ce-te-logo')?.textContent || '',
+        logoVisible: !!_trueEndEl.querySelector('.ce-te-logo')?.classList.contains('is-visible')
+      };
+    },
+
+    applyMirrorEnding(st) {
+      if (!st) {
+        if (this._mirrorEndingActive) this.clearMirrorEnding();
+        return;
+      }
+      _ensureDom();
+      this._mirrorEndingActive = true;
+      if (st.kind === 'ending') {
+        if (_trueEndEl) _trueEndEl.classList.add('hidden');
+        const vals = Array.isArray(st.vals) ? st.vals : [];
+        _endingEl.innerHTML = `
+          <div class="ce-ending-window" role="dialog">
+            <div class="ce-win-header">
+              <span class="ce-win-title">КОНЕЦ ИГРЫ</span>
+            </div>
+            <div class="ce-ending-body">
+              <div class="ce-ending-heading">${_esc(st.title || 'ИГРА ЗАВЕРШЕНА')}</div>
+              <div class="ce-ending-rows">
+                <div class="ce-ending-row">
+                  <span class="ce-ending-lbl">Время прохождения</span>
+                  <span class="ce-ending-val ce-mono">${_esc(vals[0] || '00:00')}</span>
+                </div>
+                <div class="ce-ending-row">
+                  <span class="ce-ending-lbl">Взаимодействий</span>
+                  <span class="ce-ending-val ce-mono">${_esc(vals[1] || '0')}</span>
+                </div>
+                <div class="ce-ending-row">
+                  <span class="ce-ending-lbl">Концовка</span>
+                  <span class="ce-ending-val ce-ending-accent">${_esc(st.endingName || '')}</span>
+                </div>
+              </div>
+            </div>
+            <div class="ce-win-footer ce-ending-footer">
+              <span class="ce-choice-sub" style="opacity:.75;margin:0 auto;">Ожидаем выбор активного игрока...</span>
+            </div>
+          </div>
+        `;
+        _endingEl.classList.remove('hidden');
+      } else if (st.kind === 'true_intro') {
+        if (_endingEl) _endingEl.classList.add('hidden');
+        _trueEndEl.innerHTML = `
+          <div class="ce-te-teaser ${st.teaserVisible ? 'is-visible' : ''}">${_esc(st.teaserText || '')}</div>
+          <div class="ce-te-logo ${st.logoVisible ? 'is-visible' : ''}">${_esc(st.titleText || '')}</div>
+        `;
+        _trueEndEl.classList.remove('hidden');
+      }
+    },
+
+    clearMirrorEnding() {
+      if (!this._mirrorEndingActive) return;
+      this._mirrorEndingActive = false;
+      if (_endingEl) { _endingEl.classList.add('hidden'); _endingEl.innerHTML = ''; }
+      if (_trueEndEl) { _trueEndEl.classList.add('hidden'); _trueEndEl.innerHTML = ''; }
+    },
+
     onKeyDown(e) {
       if (_bossState && _bossState.phase === 'struggle') {
         if (e.code === 'Space' && !e.repeat) {

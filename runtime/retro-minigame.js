@@ -1340,6 +1340,7 @@
     _session: 0,
     _raf: 0,
     _lastTs: 0,
+    _spectatorMode: false,
 
     keys: { left: false, right: false, interact: false },
     _jumpQueued: 0,
@@ -1431,8 +1432,8 @@
 
       this.crtRenderer = new CrtGlRenderer(this.glCanvas, this.srcCanvas);
 
-      ov.querySelector('#rcrt-btn-restart').onclick = () => { SFX.unlock(); this.restartRun(); };
-      ov.querySelector('#rcrt-btn-exit').onclick = () => { SFX.unlock(); this.exitWithFailure(); };
+      ov.querySelector('#rcrt-btn-restart').onclick = () => { if (this._spectatorMode) return; SFX.unlock(); this.restartRun(); };
+      ov.querySelector('#rcrt-btn-exit').onclick = () => { if (this._spectatorMode) return; SFX.unlock(); this.exitWithFailure(); };
 
       const tcWrap = ov.querySelector('.rcrt-touch-controls');
       const isTouch = (typeof Viewport !== 'undefined' && Viewport._isTouchDevice?.())
@@ -1445,7 +1446,7 @@
           const action = btn.dataset.rcrtKey;
           let activePid = null;
           const setDown = (down) => {
-            if (!this.active || this.phase !== 'playing') return;
+            if (!this.active || this._spectatorMode || this.phase !== 'playing') return;
             if (action === 'left') this.keys.left = down;
             else if (action === 'right') this.keys.right = down;
             else if (action === 'interact') {
@@ -1458,6 +1459,7 @@
           btn.addEventListener('pointerdown', (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (this._spectatorMode) return;
             SFX.unlock();
             if (activePid !== null) return;
             activePid = e.pointerId;
@@ -1509,6 +1511,7 @@
           }
           return;
         }
+        if (this._spectatorMode) return;
         SFX.unlock();
 
         if (e.key === 'Escape') {
@@ -1542,7 +1545,7 @@
       }, true);
 
       window.addEventListener('keyup', (e) => {
-        if (!this.active) return;
+        if (!this.active || this._spectatorMode) return;
         const mapped = mapKey(e);
         if (!mapped) return;
         if (mapped === 'left') this.keys.left = false;
@@ -2279,11 +2282,254 @@
         if (!this.active) return;
         const dt = Math.min(0.04, Math.max(0.001, (now - this._lastTs) / 1000));
         this._lastTs = now;
-        this.update(dt, now / 1000);
+        if (!this._spectatorMode) this.update(dt, now / 1000);
         this.render(now / 1000);
         this._raf = requestAnimationFrame(step);
       };
       this._raf = requestAnimationFrame(step);
+    },
+
+    exportMirrorState() {
+      if (!this.active || this._spectatorMode || !this.lvl) return null;
+      const lvl = this.lvl;
+      const crumble = [];
+      if (lvl.crumbleState && lvl.crumbleState.size > 0) {
+        lvl.crumbleState.forEach((v, k) => {
+          crumble.push([k, v.state || '', Number((v.t || 0).toFixed(2))]);
+        });
+      }
+      return {
+        levelId: lvl.id,
+        stageIndex: this._activeStageIndex || 1,
+        phase: this.phase,
+        phaseTimer: Number((this.phaseTimer || 0).toFixed(2)),
+        activePhase: this.activePhase || 0,
+        memoryUsed: Math.round(this.memoryUsed || 0),
+        memoryMax: Math.round(this.memoryMax || lvl.memoryMax || 16000),
+        gravDir: this.gravDir || 1,
+        safeGravDir: this.safeGravDir || 1,
+        gravTimer: Number((this.gravTimer || 0).toFixed(2)),
+        gravTimerMax: Number((this.gravTimerMax || 0).toFixed(2)),
+        writingPulse: Number((this.writingPulse || 0).toFixed(2)),
+        glitchTimer: Number((this.glitchTimer || 0).toFixed(2)),
+        screenShake: Number((this.screenShake || 0).toFixed(2)),
+        invulnTimer: Number((this.invulnTimer || 0).toFixed(2)),
+        bootLoadElapsed: Number((this.bootLoadElapsed || 0).toFixed(2)),
+        runElapsed: Number((this._runElapsed || 0).toFixed(2)),
+        camX: Math.round(this.cameraX || 0),
+        camY: Math.round(this.cameraY || 0),
+        p: this.player ? [
+          Number((this.player.x || 0).toFixed(1)),
+          Number((this.player.y || 0).toFixed(1)),
+          Number((this.player.vx || 0).toFixed(1)),
+          Number((this.player.vy || 0).toFixed(1)),
+          this.player.facing || 1,
+          this.player.grounded ? 1 : 0
+        ] : null,
+        sp: this.safeSpawn ? [Number(this.safeSpawn.x || 0), Number(this.safeSpawn.y || 0)] : null,
+        sw: (lvl.switches || []).map(s => (s.on || s.pressed || s.activated) ? 1 : 0),
+        gt: (lvl.gates || []).map(g => [g.open ? 1 : 0, Number((g.openAnim || 0).toFixed(2))]),
+        pz: (lvl.pizzas || []).map(p => p.collected ? 1 : 0),
+        kc: (lvl.keycards || []).map(k => k.collected ? 1 : 0),
+        cp: (lvl.checkpoints || []).map(c => c.activated ? 1 : 0),
+        bo: (lvl.boostOrbs || []).map(o => o.respawnTimer > 0 ? Number(o.respawnTimer.toFixed(1)) : 0),
+        el: (lvl.elevators || []).map(e => [Number((e.x || 0).toFixed(1)), Number((e.y || 0).toFixed(1))]),
+        pa: (lvl.patrols || []).map(e => [Number((e.x || 0).toFixed(1)), Number((e.y || 0).toFixed(1)), e.dir || 1, e.dead ? 1 : 0]),
+        ms: (lvl.movingSpikes || []).map(e => [Number((e.x || 0).toFixed(1)), Number((e.y || 0).toFixed(1))]),
+        cr: crumble,
+        mus: {
+          trackId: StageMusic._activeTrackId || '',
+          seek: Number((StageMusic._el?.currentTime || 0).toFixed(1))
+        }
+      };
+    },
+
+    _applySnapshotToLive(st) {
+      if (!st || !this.lvl) return;
+      const lvl = this.lvl;
+      this.phase = st.phase || 'playing';
+      this.phaseTimer = st.phaseTimer || 0;
+      this.activePhase = st.activePhase || 0;
+      this.memoryUsed = st.memoryUsed ?? 0;
+      this.memoryMax = st.memoryMax ?? lvl.memoryMax ?? 16000;
+      this.gravDir = st.gravDir || 1;
+      this.safeGravDir = st.safeGravDir || 1;
+      this.gravTimer = st.gravTimer || 0;
+      this.gravTimerMax = st.gravTimerMax || 0;
+      this.writingPulse = st.writingPulse || 0;
+      this.glitchTimer = st.glitchTimer || 0;
+      this.screenShake = st.screenShake || 0;
+      this.invulnTimer = st.invulnTimer || 0;
+      this.bootLoadElapsed = st.bootLoadElapsed || 0;
+      this._runElapsed = st.runElapsed || 0;
+      this.cameraX = st.camX ?? 0;
+      this.cameraY = st.camY ?? 0;
+      if (st.p && this.player) {
+        this.player.x = st.p[0]; this.player.y = st.p[1];
+        this.player.vx = st.p[2]; this.player.vy = st.p[3];
+        this.player.facing = st.p[4] || 1;
+        this.player.grounded = !!st.p[5];
+      }
+      if (st.sp) this.safeSpawn = { x: st.sp[0], y: st.sp[1] };
+      if (Array.isArray(st.sw) && lvl.switches) {
+        for (let i = 0; i < st.sw.length && i < lvl.switches.length; i++) {
+          const on = !!st.sw[i];
+          lvl.switches[i].on = on;
+          lvl.switches[i].pressed = on;
+          lvl.switches[i].activated = on;
+        }
+      }
+      if (Array.isArray(st.gt) && lvl.gates) {
+        for (let i = 0; i < st.gt.length && i < lvl.gates.length; i++) {
+          lvl.gates[i].open = !!st.gt[i][0];
+          lvl.gates[i].openAnim = st.gt[i][1] ?? (lvl.gates[i].open ? 1 : 0);
+        }
+      }
+      if (Array.isArray(st.pz) && lvl.pizzas) {
+        for (let i = 0; i < st.pz.length && i < lvl.pizzas.length; i++) lvl.pizzas[i].collected = !!st.pz[i];
+      }
+      if (Array.isArray(st.kc) && lvl.keycards) {
+        for (let i = 0; i < st.kc.length && i < lvl.keycards.length; i++) lvl.keycards[i].collected = !!st.kc[i];
+      }
+      if (Array.isArray(st.cp) && lvl.checkpoints) {
+        for (let i = 0; i < st.cp.length && i < lvl.checkpoints.length; i++) lvl.checkpoints[i].activated = !!st.cp[i];
+      }
+      if (Array.isArray(st.bo) && lvl.boostOrbs) {
+        for (let i = 0; i < st.bo.length && i < lvl.boostOrbs.length; i++) lvl.boostOrbs[i].respawnTimer = st.bo[i] || 0;
+      }
+      if (Array.isArray(st.el) && lvl.elevators) {
+        for (let i = 0; i < st.el.length && i < lvl.elevators.length; i++) {
+          lvl.elevators[i].x = st.el[i][0]; lvl.elevators[i].y = st.el[i][1];
+        }
+      }
+      if (Array.isArray(st.pa) && lvl.patrols) {
+        for (let i = 0; i < st.pa.length && i < lvl.patrols.length; i++) {
+          lvl.patrols[i].x = st.pa[i][0]; lvl.patrols[i].y = st.pa[i][1];
+          lvl.patrols[i].dir = st.pa[i][2] || 1;
+          lvl.patrols[i].dead = !!st.pa[i][3];
+        }
+      }
+      if (Array.isArray(st.ms) && lvl.movingSpikes) {
+        for (let i = 0; i < st.ms.length && i < lvl.movingSpikes.length; i++) {
+          lvl.movingSpikes[i].x = st.ms[i][0]; lvl.movingSpikes[i].y = st.ms[i][1];
+        }
+      }
+      if (Array.isArray(st.cr) && lvl.crumbleState) {
+        lvl.crumbleState.clear();
+        for (let i = 0; i < st.cr.length; i++) {
+          lvl.crumbleState.set(st.cr[i][0], { state: st.cr[i][1], t: st.cr[i][2] || 0 });
+        }
+      }
+      this.overlay?.classList.remove('phase-intro', 'phase-playing', 'phase-outro');
+      this.overlay?.classList.add(this.phase === 'intro' ? 'phase-intro' : (this.phase === 'outro' ? 'phase-outro' : 'phase-playing'));
+    },
+
+    applyMirrorState(st) {
+      if (!st) {
+        if (this._spectatorMode) this.clearMirror();
+        return;
+      }
+      this.ensureDom();
+      const data = ensureRetroData();
+      const needInit = !this.active || !this._spectatorMode || this._forcedLevelId !== st.levelId || !this.lvl;
+      this._spectatorMode = true;
+      if (needInit) {
+        const idx = Math.max(0, data.levels.findIndex(l => l.id === st.levelId));
+        const chosen = data.levels[idx] || data.levels[0];
+        this._forcedLevelId = chosen.id;
+        this._playQueue = [chosen.id];
+        this._playIndex = 0;
+        this._activeStageIndex = st.stageIndex || (idx + 1);
+        this.active = true;
+        this._setupNewRun();
+        const tcWrap = this.overlay?.querySelector('.rcrt-touch-controls');
+        if (tcWrap) tcWrap.classList.add('hidden');
+        const cBtns = this.overlay?.querySelector('.rcrt-corner-btns');
+        if (cBtns) cBtns.classList.add('hidden');
+        this.overlay?.classList.remove('hidden', 'coop-half-left', 'coop-half-right');
+        this.overlay?.classList.add('rcrt-spectator');
+        if (chosen?.music?.trackId && StageMusic._activeTrackId !== chosen.music.trackId) {
+          StageMusic.play(chosen.music, false);
+        }
+        this._startLoop();
+      }
+      if (st.music && st.music.trackId && StageMusic._activeTrackId === st.music.trackId && StageMusic._el && Number.isFinite(st.music.seek)) {
+        try {
+          if (Math.abs((StageMusic._el.currentTime || 0) - st.music.seek) > 2.0) {
+            StageMusic._el.currentTime = st.music.seek;
+          }
+        } catch (_) {}
+      }
+      this._applySnapshotToLive(st);
+      if (typeof Viewport !== 'undefined' && Viewport.syncTouchControls) Viewport.syncTouchControls(true);
+    },
+
+    clearMirror() {
+      if (!this._spectatorMode) return;
+      this._spectatorMode = false;
+      this.active = false;
+      this.phase = 'idle';
+      if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
+      StageMusic.stop(160);
+      this.overlay?.classList.add('hidden');
+      this.overlay?.classList.remove('phase-intro', 'phase-playing', 'phase-outro', 'rcrt-spectator', 'rcrt-fullscreen');
+      const cBtns = this.overlay?.querySelector('.rcrt-corner-btns');
+      if (cBtns) cBtns.classList.remove('hidden');
+      if (typeof Viewport !== 'undefined' && Viewport.syncTouchControls) Viewport.syncTouchControls(true);
+    },
+
+    suspendForHandoff() {
+      if (!this.active) return null;
+      const snap = this.exportMirrorState();
+      this._spectatorMode = true;
+      this._resolver = null;
+      this.keys = { left: false, right: false, interact: false };
+      this._jumpQueued = 0;
+      this._interactPressed = false;
+      const tcWrap = this.overlay?.querySelector('.rcrt-touch-controls');
+      if (tcWrap) tcWrap.classList.add('hidden');
+      const cBtns = this.overlay?.querySelector('.rcrt-corner-btns');
+      if (cBtns) cBtns.classList.add('hidden');
+      this.overlay?.classList.add('rcrt-spectator');
+      if (typeof Viewport !== 'undefined' && Viewport.syncTouchControls) Viewport.syncTouchControls(true);
+      return snap;
+    },
+
+    importHandoffState(st) {
+      if (!st) return false;
+      this.ensureDom();
+      const data = ensureRetroData();
+      const needInit = !this.active || this._forcedLevelId !== st.levelId || !this.lvl;
+      this._spectatorMode = false;
+      if (needInit) {
+        const idx = Math.max(0, data.levels.findIndex(l => l.id === st.levelId));
+        const chosen = data.levels[idx] || data.levels[0];
+        this._forcedLevelId = chosen.id;
+        this._playQueue = [chosen.id];
+        this._playIndex = 0;
+        this._activeStageIndex = st.stageIndex || (idx + 1);
+        this.active = true;
+        this._setupNewRun();
+        if (chosen?.music?.trackId && StageMusic._activeTrackId !== chosen.music.trackId) {
+          StageMusic.play(chosen.music, false);
+        }
+      }
+      this._applySnapshotToLive(st);
+      this.keys = { left: false, right: false, interact: false };
+      this._jumpQueued = 0;
+      this._interactPressed = false;
+      this.overlay?.classList.remove('hidden', 'rcrt-spectator', 'coop-half-left', 'coop-half-right');
+      const cBtns = this.overlay?.querySelector('.rcrt-corner-btns');
+      if (cBtns) cBtns.classList.remove('hidden');
+      const tcWrap = this.overlay?.querySelector('.rcrt-touch-controls');
+      if (tcWrap) {
+        const isTouchNow = (typeof Viewport !== 'undefined' && Viewport._isTouchDevice?.())
+          || (typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0 || 'ontouchstart' in window));
+        tcWrap.classList.toggle('hidden', !isTouchNow);
+      }
+      this._startLoop();
+      if (typeof Viewport !== 'undefined' && Viewport.syncTouchControls) Viewport.syncTouchControls(true);
+      return true;
     },
 
     _isCrumbleGone(c, r) {

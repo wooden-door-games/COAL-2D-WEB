@@ -2393,6 +2393,206 @@ const ScriptEngine = {
     VFX.clear(); GameUI.reset();
   },
 
+  _mirrorAudio: new Map(),
+
+  exportPlayingAudioState() {
+    const out = [];
+    if (!this._activeScriptSounds || this._activeScriptSounds.size === 0) return out;
+    for (const entry of this._activeScriptSounds) {
+      if (!entry || !entry.howl || entry._fadingOut) continue;
+      let playing = false;
+      let seek = 0;
+      let rate = 1;
+      try {
+        playing = !!entry.howl.playing?.();
+        const s = entry.howl.seek?.();
+        if (typeof s === 'number' && Number.isFinite(s)) seek = s;
+        const r = entry.howl.rate?.();
+        if (typeof r === 'number' && Number.isFinite(r)) rate = r;
+      } catch (_) {}
+      if (!playing) continue;
+      out.push({
+        key: `${entry.levelId || 'g'}::${entry.id || entry.name || ''}`,
+        id: entry.id || '',
+        name: entry.name || '',
+        levelId: entry.levelId || null,
+        loop: !!entry.loop,
+        baseVol: Number.isFinite(entry.baseVol) ? entry.baseVol : 1,
+        rate,
+        seek: Number(seek.toFixed(2)),
+        isOst: !!entry.isSoundtrackService
+      });
+    }
+    return out;
+  },
+
+  _resolveMirrorAudioAsset(item) {
+    if (!item || typeof Level === 'undefined' || !Level.data) return null;
+    if (item.isOst) {
+      const tracks = Level.data.soundtracksSettings?.tracks;
+      if (Array.isArray(tracks)) {
+        const tr = tracks.find(t => t && (t.id === item.id || t.name === item.name));
+        if (tr) return { ...tr, isSoundtrackService: true };
+      }
+    }
+    const list = Array.isArray(Level.data.audio) ? Level.data.audio : [];
+    return list.find(a => a && (a.id === item.id || (item.name && a.name === item.name))) || null;
+  },
+
+  applyMirroredAudioState(list) {
+    if (!this._mirrorAudio) this._mirrorAudio = new Map();
+    const arr = Array.isArray(list) ? list : [];
+    const seen = new Set();
+    const isIOS = typeof navigator !== 'undefined' && /iP(hone|ad|od)/i.test(navigator.userAgent || '');
+
+    for (let i = 0; i < arr.length; i++) {
+      const st = arr[i];
+      if (!st || !st.key) continue;
+      seen.add(st.key);
+      const existing = this._mirrorAudio.get(st.key);
+      if (existing && existing.howl) {
+        const assetItem = existing.assetItem || this._resolveMirrorAudioAsset(st);
+        const catMul = (typeof GameMenu !== 'undefined' && GameMenu.getAudioVolumeMultiplier && assetItem)
+          ? GameMenu.getAudioVolumeMultiplier(assetItem) : 1;
+        const effVol = Math.max(0, Math.min(1, (st.baseVol ?? 1) * catMul));
+        try {
+          existing.howl.volume(effVol);
+          if (Number.isFinite(st.rate)) existing.howl.rate(st.rate);
+          const curSeek = existing.howl.seek?.();
+          if (typeof curSeek === 'number' && Number.isFinite(curSeek) && Number.isFinite(st.seek)) {
+            const drift = Math.abs(curSeek - st.seek);
+            if (drift > (st.isOst ? 2.2 : 1.1)) {
+              existing.howl.seek(Math.max(0, st.seek));
+            }
+          }
+          if (!existing.howl.playing?.()) existing.howl.play();
+        } catch (_) {}
+        existing.baseVol = st.baseVol ?? 1;
+        continue;
+      }
+
+      if (typeof Howl === 'undefined') continue;
+      const assetItem = this._resolveMirrorAudioAsset(st);
+      if (!assetItem) continue;
+      const catMul = (typeof GameMenu !== 'undefined' && GameMenu.getAudioVolumeMultiplier)
+        ? GameMenu.getAudioVolumeMultiplier(assetItem) : 1;
+      const effVol = Math.max(0, Math.min(1, (st.baseVol ?? 1) * catMul));
+      const mountMirror = (srcUrl) => {
+        if (!srcUrl || !this._mirrorAudio || this._mirrorAudio.has(st.key)) return;
+        let entry = null;
+        const h = new Howl({
+          src: [srcUrl],
+          html5: !!st.isOst && !isIOS,
+          volume: effVol,
+          rate: Number.isFinite(st.rate) ? st.rate : 1,
+          loop: !!st.loop,
+          onload: () => {
+            try {
+              if (Number.isFinite(st.seek) && st.seek > 0.4) h.seek(st.seek);
+            } catch (_) {}
+          },
+          onplayerror: () => {
+            try {
+              h.once('unlock', () => {
+                try {
+                  if (entry && this._mirrorAudio?.get(st.key) === entry) h.play();
+                } catch (_) {}
+              });
+            } catch (_) {}
+          }
+        });
+        entry = {
+          howl: h,
+          id: assetItem.id,
+          name: assetItem.name,
+          levelId: st.levelId || null,
+          scope: 'all',
+          playerId: null,
+          loop: !!st.loop,
+          baseVol: st.baseVol ?? 1,
+          isSoundtrackService: !!st.isOst,
+          assetItem,
+          _fadeToken: 0,
+          _fadingOut: false
+        };
+        this._mirrorAudio.set(st.key, entry);
+        if (!st.loop) {
+          h.once('end', () => {
+            if (this._mirrorAudio?.get(st.key) === entry) {
+              this._mirrorAudio.delete(st.key);
+              try { h.unload(); } catch (_) {}
+            }
+          });
+        }
+        try { h.play(); } catch (_) {}
+      };
+      if (st.isOst) {
+        const directUrl = this.getSoundtrackUrl?.(assetItem);
+        if (directUrl) mountMirror(directUrl);
+        else {
+          this.warmSoundtracksUrl?.().then((base) => {
+            if (base) mountMirror(`${base}/${encodeURIComponent(assetItem.fileName)}`);
+          });
+        }
+      } else {
+        mountMirror(assetItem.dataUrl);
+      }
+    }
+
+    for (const [key, entry] of Array.from(this._mirrorAudio.entries())) {
+      if (seen.has(key)) continue;
+      this._mirrorAudio.delete(key);
+      try {
+        entry.howl.fade(Number(entry.howl.volume?.() ?? 0), 0, 220);
+        setTimeout(() => { try { entry.howl.stop(); entry.howl.unload(); } catch (_) {} }, 250);
+      } catch (_) {
+        try { entry.howl.stop(); entry.howl.unload(); } catch (_) {}
+      }
+    }
+  },
+
+  promoteMirrorToActive() {
+    if (!this._mirrorAudio || this._mirrorAudio.size === 0) return;
+    if (!this._activeScriptSounds) this._activeScriptSounds = new Set();
+    for (const [, entry] of Array.from(this._mirrorAudio.entries())) {
+      if (!entry || !entry.howl) continue;
+      this._activeScriptSounds.add(entry);
+    }
+    this._mirrorAudio.clear();
+  },
+
+  demoteActiveToMirror() {
+    if (!this._mirrorAudio) this._mirrorAudio = new Map();
+    if (!this._activeScriptSounds || this._activeScriptSounds.size === 0) return;
+    for (const entry of Array.from(this._activeScriptSounds)) {
+      if (!entry || !entry.howl || entry._fadingOut) continue;
+      const key = `${entry.levelId || 'g'}::${entry.id || entry.name || ''}`;
+      this._activeScriptSounds.delete(entry);
+      const old = this._mirrorAudio.get(key);
+      if (old && old !== entry && old.howl) {
+        try { old.howl.stop(); old.howl.unload(); } catch (_) {}
+      }
+      this._mirrorAudio.set(key, entry);
+    }
+  },
+
+  clearMirroredAudio(fadeSec = 0) {
+    if (!this._mirrorAudio) return;
+    const ms = Math.max(0, Math.round((Number(fadeSec) || 0) * 1000));
+    for (const [, entry] of Array.from(this._mirrorAudio.entries())) {
+      try {
+        if (ms > 0) {
+          entry.howl.fade(Number(entry.howl.volume?.() ?? 0), 0, ms);
+          setTimeout(() => { try { entry.howl.stop(); entry.howl.unload(); } catch (_) {} }, ms + 30);
+        } else {
+          entry.howl.stop();
+          entry.howl.unload();
+        }
+      } catch (_) {}
+    }
+    this._mirrorAudio.clear();
+  },
+
   suspendLevelSounds(levelId, fadeSec = 0) {
     if (!levelId || !this._activeScriptSounds) return;
     const savedList = this._levelAudioStates.get(levelId) || [];
@@ -4623,6 +4823,17 @@ const ScriptEngine = {
           ? GameMenu.getAudioVolumeMultiplier(assetItem) : 1;
         const effectiveVol = Math.max(0, Math.min(1, baseVol * catMul));
         const existing = resolveLiveEntry();
+        if (existing && existing.howl && this._activeScriptSounds.has(existing) && !existing._fadingOut
+            && typeof Coop !== 'undefined' && Coop.stageActive && Date.now() < (Coop._stageHandoffGraceUntil || 0)) {
+          try {
+            existing.loop = isLoop;
+            existing.baseVol = baseVol;
+            existing.howl.loop(isLoop);
+            existing.howl.volume(effectiveVol);
+            if (!existing.howl.playing()) existing.howl.play();
+          } catch (_) {}
+          return handle;
+        }
         if (existing && existing.howl && existing._fadingOut && this._activeScriptSounds.has(existing)) {
           existing._fadeToken = (existing._fadeToken || 0) + 1;
           existing._fadingOut = false;

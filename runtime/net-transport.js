@@ -534,11 +534,12 @@
         return true;
       }
       const elapsed = Date.now() - this._lastSyncAt;
-      if (urgent || elapsed >= 75) {
+      const minGap = 115;
+      if (urgent || elapsed >= minGap) {
         this._clearPollTimer();
         this._syncNow();
       } else {
-        this._scheduleNext(Math.max(15, 75 - elapsed));
+        this._scheduleNext(Math.max(20, minGap - elapsed));
       }
       return true;
     }
@@ -719,6 +720,7 @@
       this.activeEndpoint = '';
       this.connected = false;
       this.rttMs = null;
+      this._rolePollFn = typeof opts.getRolePollMs === 'function' ? opts.getRolePollMs : null;
 
       this._listeners = new Set();
       this._statusListeners = new Set();
@@ -1264,9 +1266,13 @@
         peerId: this.localPlayerId,
         cryptoKey: this._cryptoKey,
         getPollIntervalMs: () => {
-          if (this.isHostFlag && this._hostPeers.size === 0) return 1800;
+          if (this.isHostFlag && this._hostPeers.size === 0) return 2200;
           if (this._hasAnyOpenDc() && (!this.isHostFlag || this._pcs.size >= this._hostPeers.size)) return 4000;
-          return 110;
+          if (typeof this._rolePollFn === 'function') {
+            const custom = Number(this._rolePollFn());
+            if (Number.isFinite(custom) && custom >= 85) return custom;
+          }
+          return 165;
         },
         onPacket: (msg) => this._handleWirePacket(msg),
         onDrop: (err) => {
@@ -1958,8 +1964,9 @@
       // Path 3: Same-origin Vercel HTTPS relay (/api/relay)
       if (this._vercelRelay && this._vercelRelay.connected) {
         try {
-          const isUrgent = wireObj.kind !== 'game' || (wireObj.event && wireObj.event !== 'coop:pstate' && wireObj.event !== 'coop:hb');
-          await this._vercelRelay.send(wireObj.to || '*', wireObj, isUrgent);
+          const evName = wireObj.event || '';
+          const isLowPrio = wireObj.kind === 'game' && (evName === 'coop:pstate' || evName === 'coop:hb' || evName === 'stage:snap' || evName === 'stage:hb');
+          await this._vercelRelay.send(wireObj.to || '*', wireObj, !isLowPrio);
           return;
         } catch (_) {}
       }

@@ -383,11 +383,13 @@ const FX = {
     const ex = (o.w / 2) * cs + (o.h / 2) * sn, ey = (o.w / 2) * sn + (o.h / 2) * cs;
     const rawPad = Math.ceil(blur * 2 + Math.max(Math.abs(offX), Math.abs(offY))) + 4;
     const rawW = ex * 2 * zoom + rawPad * 2, rawH = ey * 2 * zoom + rawPad * 2;
-    const maxPix = 6400000, maxDim = 4096;
+    const isMobileMem = !!(vp?._isTouchDevice && vp._isTouchDevice());
+    const maxPix = isMobileMem ? 524288 : 6400000;
+    const maxDim = isMobileMem ? 768 : 4096;
     const areaScale = (rawW > 0 && rawH > 0)
       ? Math.min(1, Math.sqrt(maxPix / (rawW * rawH)), maxDim / rawW, maxDim / rawH)
       : 1;
-    if (areaScale < 0.9) return false;
+    if (areaScale < (isMobileMem ? 0.99 : 0.9)) return false;
     const bmpZoom = Math.max(0.05, zoom * areaScale);
 
     let e = this._spriteShadowCache.get(o);
@@ -428,12 +430,16 @@ const FX = {
       if (!cv) cv = document.createElement('canvas');
       if (cv.width !== W || cv.height !== H) {
         cv.width = W; cv.height = H;
-      } else {
-        const prevCtx = e._bc || cv.getContext('2d');
-        prevCtx.setTransform(1, 0, 0, 1, 0, 0);
-        prevCtx.clearRect(0, 0, W, H);
+        e._bc = null;
       }
       const bc = e._bc || (e._bc = cv.getContext('2d'));
+      if (!bc || bc.isContextLost?.()) {
+        if (cv) { cv.width = 0; cv.height = 0; }
+        e.cv = null; e._bc = null;
+        return false;
+      }
+      bc.setTransform(1, 0, 0, 1, 0, 0);
+      bc.clearRect(0, 0, W, H);
       bc.save();
       bc.imageSmoothingEnabled = false;
       bc.translate(W / 2 - o.x * bmpZoom, H / 2 - o.y * bmpZoom); bc.scale(bmpZoom, bmpZoom);
@@ -498,10 +504,20 @@ const FX = {
     const ldx = offX * cos - offY * sin;
     const ldy = offX * sin + offY * cos;
 
+    const isMobileMem = typeof Viewport !== 'undefined' && !!Viewport._isTouchDevice?.();
+    const gfxScale = this._gfx()?.lightingScale || 1;
+    const SCALE = (isMobileMem || gfxScale <= 0.65) ? 1 : 2;
+    const MAX_WALL_CHUNKS = isMobileMem ? 20 : 96;
+
     let cache = this._wallShadowCache.get(walls);
-    if (!cache || Math.abs(cache.blurQ - blurQ) > 0.5) {
+    if (!cache || Math.abs(cache.blurQ - blurQ) > 0.5 || cache.SCALE !== SCALE) {
+      if (cache && cache.chunks) {
+        for (const old of cache.chunks.values()) {
+          if (old && old.cv) { old.cv.width = 0; old.cv.height = 0; }
+        }
+        cache.chunks.clear();
+      }
       const CHUNK = 512;
-      const SCALE = 2;
       const PAD = Math.ceil(blurQ * 2) + 8;
       const buckets = new Map();
       for (let i = 0; i < walls.length; i++) {
@@ -543,7 +559,7 @@ const FX = {
       }
     }
 
-    const CHUNK = cache.CHUNK, SCALE = cache.SCALE, PAD = cache.PAD;
+    const CHUNK = cache.CHUNK, PAD = cache.PAD;
     const margin = PAD + Math.max(Math.abs(ldx), Math.abs(ldy)) + 8;
     const gx0 = Math.floor((minX - margin) / CHUNK);
     const gx1 = Math.floor((maxX + margin) / CHUNK);
@@ -554,19 +570,34 @@ const FX = {
     c.globalAlpha *= alpha;
     const prevSmooth = c.imageSmoothingEnabled;
     c.imageSmoothingEnabled = true;
+    // Avoid ctx.filter blur on iOS Safari / WebKit where it can stall or render unblurred solid black blocks
+    const isWebKitMobile = isMobileMem && typeof navigator !== 'undefined' && /AppleWebKit/i.test(navigator.userAgent || '') && /iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') && !/Chrome|Android/i.test(navigator.userAgent || '');
     for (let gy = gy0; gy <= gy1; gy++) {
       for (let gx = gx0; gx <= gx1; gx++) {
         const key = `${gx},${gy}`;
         let ch = cache.chunks.get(key);
-        if (ch === undefined) {
+        if (ch !== undefined) {
+          if (ch) {
+            cache.chunks.delete(key);
+            cache.chunks.set(key, ch);
+          }
+        } else {
           const list = cache.buckets.get(key);
           if (!list || !list.length) { cache.chunks.set(key, null); continue; }
+          while (cache.chunks.size >= MAX_WALL_CHUNKS) {
+            const oldestKey = cache.chunks.keys().next().value;
+            const oldest = cache.chunks.get(oldestKey);
+            if (oldest && oldest.cv) { oldest.cv.width = 0; oldest.cv.height = 0; }
+            cache.chunks.delete(oldestKey);
+          }
           const cv = document.createElement('canvas');
           cv.width = CHUNK * SCALE; cv.height = CHUNK * SCALE;
           const bc = cv.getContext('2d');
-          if (!bc) { cv.width = 0; cv.height = 0; cache.chunks.set(key, null); continue; }
+          if (!bc || bc.isContextLost?.()) { cv.width = 0; cv.height = 0; continue; }
+          bc.setTransform(1, 0, 0, 1, 0, 0);
+          bc.clearRect(0, 0, cv.width, cv.height);
           const ox = gx * CHUNK, oy = gy * CHUNK;
-          const supportsFilter = 'filter' in bc;
+          const supportsFilter = !isWebKitMobile && ('filter' in bc);
 
           if (supportsFilter) {
             const fullW = CHUNK + PAD * 2;
@@ -577,7 +608,7 @@ const FX = {
               scratch.width = fullPx; scratch.height = fullPx;
             }
             const scx = scratch.getContext('2d');
-            if (!scx) { cv.width = 0; cv.height = 0; cache.chunks.set(key, null); continue; }
+            if (!scx || scx.isContextLost?.()) { cv.width = 0; cv.height = 0; continue; }
             scx.setTransform(1, 0, 0, 1, 0, 0);
             scx.clearRect(0, 0, fullPx, fullPx);
             scx.save();
@@ -602,6 +633,7 @@ const FX = {
             bc.save();
             bc.filter = `blur(${(blurQ * 0.55 * SCALE).toFixed(2)}px)`;
             bc.drawImage(scratch, -PAD * SCALE, -PAD * SCALE, fullPx, fullPx);
+            bc.filter = 'none';
             bc.restore();
           } else {
             bc.save();
@@ -628,7 +660,7 @@ const FX = {
           ch = { cv, x: ox, y: oy };
           cache.chunks.set(key, ch);
         }
-        if (ch) c.drawImage(ch.cv, ch.x + ldx, ch.y + ldy, CHUNK, CHUNK);
+        if (ch && ch.cv && ch.cv.width > 0) c.drawImage(ch.cv, ch.x + ldx, ch.y + ldy, CHUNK, CHUNK);
       }
     }
     c.imageSmoothingEnabled = prevSmooth;
@@ -1083,51 +1115,59 @@ const FX = {
   },
 
   _ensureBaseLightCanvases(reuse, R, size, color, glowK) {
-    const maskKey = String(R);
+    const half = size * 0.5;
+    const maskKey = `${R}|${size}`;
     let baseMaskCv = reuse?.baseMaskCv || null;
     if (!baseMaskCv || reuse.baseMaskKey !== maskKey || baseMaskCv.width !== size || baseMaskCv.height !== size) {
       if (!baseMaskCv) baseMaskCv = document.createElement('canvas');
       baseMaskCv.width = size;
       baseMaskCv.height = size;
       const mc = baseMaskCv.getContext('2d');
-      const gMask = mc.createRadialGradient(R, R, 0, R, R, R);
-      gMask.addColorStop(0, 'rgba(0,0,0,1.0)');
-      gMask.addColorStop(0.25, 'rgba(0,0,0,0.98)');
-      gMask.addColorStop(0.55, 'rgba(0,0,0,0.82)');
-      gMask.addColorStop(0.78, 'rgba(0,0,0,0.42)');
-      gMask.addColorStop(0.92, 'rgba(0,0,0,0.15)');
-      gMask.addColorStop(1, 'rgba(0,0,0,0)');
-      mc.fillStyle = gMask;
-      mc.fillRect(0, 0, size, size);
+      if (mc && !mc.isContextLost?.()) {
+        mc.clearRect(0, 0, size, size);
+        const gMask = mc.createRadialGradient(half, half, 0, half, half, half);
+        gMask.addColorStop(0, 'rgba(0,0,0,1.0)');
+        gMask.addColorStop(0.25, 'rgba(0,0,0,0.98)');
+        gMask.addColorStop(0.55, 'rgba(0,0,0,0.82)');
+        gMask.addColorStop(0.78, 'rgba(0,0,0,0.42)');
+        gMask.addColorStop(0.92, 'rgba(0,0,0,0.15)');
+        gMask.addColorStop(1, 'rgba(0,0,0,0)');
+        mc.fillStyle = gMask;
+        mc.fillRect(0, 0, size, size);
+      }
     }
 
-    const colorKey = `${R}|${color}|${glowK}`;
+    const colorKey = `${R}|${size}|${color}|${glowK}`;
     let baseColorCv = reuse?.baseColorCv || null;
     if (!baseColorCv || reuse.baseColorKey !== colorKey || baseColorCv.width !== size || baseColorCv.height !== size) {
       if (!baseColorCv) baseColorCv = document.createElement('canvas');
       baseColorCv.width = size;
       baseColorCv.height = size;
       const cc = baseColorCv.getContext('2d');
-      const glow = cc.createRadialGradient(R, R, 0, R, R, R * 0.85);
-      glow.addColorStop(0, hexToRgba(color, Math.min(1, 0.32 * glowK)));
-      glow.addColorStop(0.25, hexToRgba(color, Math.min(1, 0.18 * glowK)));
-      glow.addColorStop(0.6, hexToRgba(color, Math.min(1, 0.06 * glowK)));
-      glow.addColorStop(1, 'rgba(0,0,0,0)');
-      cc.fillStyle = glow;
-      cc.fillRect(0, 0, size, size);
+      if (cc && !cc.isContextLost?.()) {
+        cc.clearRect(0, 0, size, size);
+        const glow = cc.createRadialGradient(half, half, 0, half, half, half * 0.85);
+        glow.addColorStop(0, hexToRgba(color, Math.min(1, 0.32 * glowK)));
+        glow.addColorStop(0.25, hexToRgba(color, Math.min(1, 0.18 * glowK)));
+        glow.addColorStop(0.6, hexToRgba(color, Math.min(1, 0.06 * glowK)));
+        glow.addColorStop(1, 'rgba(0,0,0,0)');
+        cc.fillStyle = glow;
+        cc.fillRect(0, 0, size, size);
+      }
     }
 
     return { baseMaskCv, baseColorCv, maskKey, colorKey };
   },
 
-  _applyVisibilityMask(ctx, size, baseCv, pts) {
+  _applyVisibilityMask(ctx, size, baseCv, pts, coordScale = 1) {
+    if (!ctx || ctx.isContextLost?.()) return;
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, size, size);
     if (pts && pts.length >= 6) {
       ctx.beginPath();
-      ctx.moveTo(pts[0], pts[1]);
-      for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i], pts[i + 1]);
+      ctx.moveTo(pts[0] * coordScale, pts[1] * coordScale);
+      for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i] * coordScale, pts[i + 1] * coordScale);
       ctx.closePath();
 
       ctx.fillStyle = '#000000';
@@ -1137,11 +1177,11 @@ const FX = {
       ctx.strokeStyle = '#000000';
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
-      ctx.lineWidth = 9;
+      ctx.lineWidth = Math.max(1.5, 9 * coordScale);
       ctx.globalAlpha = 0.20;
       ctx.stroke();
 
-      ctx.lineWidth = 4.5;
+      ctx.lineWidth = Math.max(0.8, 4.5 * coordScale);
       ctx.globalAlpha = 0.38;
       ctx.stroke();
 
@@ -1154,13 +1194,18 @@ const FX = {
 
   bakeSingleLight(L, allSegs, reuse) {
     const R = Math.ceil(L.light.radius);
-    const size = Math.max(2, R * 2);
+    const isMobileMem = typeof Viewport !== 'undefined' && !!Viewport._isTouchDevice?.();
+    const maxLightPx = isMobileMem ? 512 : 1024;
+    const rawSize = Math.max(2, R * 2);
+    const bakeScale = isMobileMem ? Math.min(0.5, maxLightPx / rawSize) : Math.min(1, maxLightPx / rawSize);
+    const size = Math.max(2, Math.round(rawSize * bakeScale));
+    const coordScale = size / rawSize;
     const v = Level.data.visual;
     const glowK = v.lightGlow === undefined ? 1 : v.lightGlow;
     const color = L.light.color || '#ffffff';
 
     const { baseMaskCv, baseColorCv, maskKey, colorKey } = this._ensureBaseLightCanvases(reuse, R, size, color, glowK);
-    const staticLKey = `${L.x},${L.y},${R},${L.light.castShadows ? 1 : 0}`;
+    const staticLKey = `${L.x},${L.y},${R},${size},${L.light.castShadows ? 1 : 0}`;
     const staticSegsVer = this._staticSegsVer;
 
     let staticMaskCv = reuse?.staticMaskCv || null;
@@ -1178,11 +1223,11 @@ const FX = {
       const pts = L.light.castShadows ? this.computeLocalVisibilityStatic(L) : null;
       if (!staticMaskCv) staticMaskCv = document.createElement('canvas');
       if (staticMaskCv.width !== size || staticMaskCv.height !== size) { staticMaskCv.width = size; staticMaskCv.height = size; }
-      this._applyVisibilityMask(staticMaskCv.getContext('2d'), size, baseMaskCv, pts);
+      this._applyVisibilityMask(staticMaskCv.getContext('2d'), size, baseMaskCv, pts, coordScale);
 
       if (!staticColorCv) staticColorCv = document.createElement('canvas');
       if (staticColorCv.width !== size || staticColorCv.height !== size) { staticColorCv.width = size; staticColorCv.height = size; }
-      this._applyVisibilityMask(staticColorCv.getContext('2d'), size, baseColorCv, pts);
+      this._applyVisibilityMask(staticColorCv.getContext('2d'), size, baseColorCv, pts, coordScale);
     }
 
     const maskCv = (reuse && reuse.maskCv) ? reuse.maskCv : document.createElement('canvas');
@@ -1200,20 +1245,23 @@ const FX = {
       this._queryStaticNearSegs(L.x, L.y, R, combined);
       for (let i = 0; i < dynSegs.length; i++) combined.push(dynSegs[i]);
       const dynPts = this._computeVisibilityForSegs(L, combined);
-      this._applyVisibilityMask(mc, size, baseMaskCv, dynPts);
-      this._applyVisibilityMask(cc, size, baseColorCv, dynPts);
+      this._applyVisibilityMask(mc, size, baseMaskCv, dynPts, coordScale);
+      this._applyVisibilityMask(cc, size, baseColorCv, dynPts, coordScale);
     } else {
-      mc.save();
-      mc.setTransform(1, 0, 0, 1, 0, 0);
-      mc.clearRect(0, 0, size, size);
-      mc.drawImage(staticMaskCv, 0, 0);
-      mc.restore();
-
-      cc.save();
-      cc.setTransform(1, 0, 0, 1, 0, 0);
-      cc.clearRect(0, 0, size, size);
-      cc.drawImage(staticColorCv, 0, 0);
-      cc.restore();
+      if (mc && !mc.isContextLost?.()) {
+        mc.save();
+        mc.setTransform(1, 0, 0, 1, 0, 0);
+        mc.clearRect(0, 0, size, size);
+        mc.drawImage(staticMaskCv, 0, 0);
+        mc.restore();
+      }
+      if (cc && !cc.isContextLost?.()) {
+        cc.save();
+        cc.setTransform(1, 0, 0, 1, 0, 0);
+        cc.clearRect(0, 0, size, size);
+        cc.drawImage(staticColorCv, 0, 0);
+        cc.restore();
+      }
     }
 
     return {
@@ -1433,8 +1481,8 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
     const L = lights[i], lCfg = L.light;
     if (L.visible === false || !lCfg || lCfg.enabled === false || lCfg.intensity <= 0.004 || lCfg.radius <= 0) continue;
     let b = FX.bakedLights.get(L.id);
-    if (!b) {
-      b = FX.bakeSingleLight(L, FX.getSegs(), null);
+    if (!b || !b.maskCv || b.maskCv.width === 0 || !b.colorCv || b.colorCv.width === 0) {
+      b = FX.bakeSingleLight(L, FX.getSegs(), b || null);
       FX.bakedLights.set(L.id, b);
     }
     const sx = (b.worldX - cx) * zoom + halfCW;
@@ -1462,12 +1510,13 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
     const fh = Math.max(1, Math.round(cv.height * fogScale));
     if (f.width !== fw || f.height !== fh) { f.width = fw; f.height = fh; this._fogCtx = null; }
     const fc = this._fogCtx || (this._fogCtx = f.getContext('2d'));
-    fc.setTransform(1, 0, 0, 1, 0, 0);
-    fc.globalAlpha = 1;
-    // 'copy' перезаписывает весь буфер за 1 проход без отдельного clearRect на GPU
-    fc.globalCompositeOperation = 'copy';
-    fc.fillStyle = hexToRgba(v.shadowColor || '#0a0d1c', darkness);
-    fc.fillRect(0, 0, f.width, f.height);
+    if (fc && !fc.isContextLost?.()) {
+      fc.setTransform(1, 0, 0, 1, 0, 0);
+      fc.globalAlpha = 1;
+      // 'copy' перезаписывает весь буфер за 1 проход без отдельного clearRect на GPU
+      fc.globalCompositeOperation = 'copy';
+      fc.fillStyle = hexToRgba(v.shadowColor || '#0a0d1c', darkness);
+      fc.fillRect(0, 0, f.width, f.height);
 
     // 2. Вырезание запечённых масок
     if (visLen > 0) {
@@ -1493,11 +1542,12 @@ Viewport.drawLighting = function (c, zoom, cx, cy) {
       fc.restore();
     }
 
-    c.setTransform(1, 0, 0, 1, 0, 0);
-    const prevFogSmooth = c.imageSmoothingEnabled;
-    c.imageSmoothingEnabled = fogScale < 0.99;
-    c.drawImage(f, 0, 0, cv.width, cv.height);
-    c.imageSmoothingEnabled = prevFogSmooth;
+      c.setTransform(1, 0, 0, 1, 0, 0);
+      const prevFogSmooth = c.imageSmoothingEnabled;
+      c.imageSmoothingEnabled = fogScale < 0.99;
+      c.drawImage(f, 0, 0, cv.width, cv.height);
+      c.imageSmoothingEnabled = prevFogSmooth;
+    }
   }
 
   // 3. Цветное свечение ламп (Screen pass)

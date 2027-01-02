@@ -1405,6 +1405,10 @@
         e.preventDefault();
         return;
       }
+      if (typeof Coop !== 'undefined' && Coop.isLocalSpectator?.()) {
+        if (e.code === 'Space' || arrowMap[e.key]) e.preventDefault();
+        return;
+      }
       const num = parseInt(e.key, 10);
       if (!isNaN(num) && num >= 1 && typeof ScriptEngine !== 'undefined' && num <= ScriptEngine.inventory.length) {
         ScriptEngine.activeSlotIdx = ScriptEngine.activeSlotIdx === num - 1 ? -1 : num - 1;
@@ -1435,6 +1439,7 @@
       const k = ruMap[rawK] || arrowMap[e.key] || (rawK.length === 1 ? rawK : codeKey) || codeKey;
       if (k && Viewport.play?.keys) Viewport.play.keys[k] = false;
       if (codeKey && Viewport.play?.keys) Viewport.play.keys[codeKey] = false;
+      if (typeof Coop !== 'undefined' && Coop.isLocalSpectator?.()) return;
       if (Viewport.mode === 'play' && k && typeof ScriptEngine !== 'undefined' && ScriptEngine.fireKeyEvent) {
         ScriptEngine.fireKeyEvent('released', k);
       }

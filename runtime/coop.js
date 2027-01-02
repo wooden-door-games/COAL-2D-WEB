@@ -108,20 +108,26 @@ const Coop = {
   },
 
   isActive() { return !!this.active; },
-  isSplitScreen() { return !!(this.active && !this.netMode); },
-  isHost() { return this.active ? (this.getContextPlayerId() === 'host') : true; },
+  isStageMode() { return !!this.stageActive; },
+  isLocalController() { return !this.stageActive || this.activeControllerId === this.stageLocalId; },
+  isLocalSpectator() { return !!(this.stageActive && this.activeControllerId !== this.stageLocalId); },
+  isLocalHost() { return !this.stageActive || this.stageLocalId === 'host'; },
+  isSplitScreen() { return false; },
+  isHost() { return this.stageActive ? (this.stageLocalId === 'host') : (this.active ? (this.getContextPlayerId() === 'host') : true); },
   getLocalPlayerId() {
+    if (this.stageActive) return this.stageLocalId || 'host';
     if (!this.active) return 'host';
     return this.activePlayerId;
   },
   getContextPlayerId() {
+    if (this.stageActive) return this.stageLocalId || 'host';
     if (!this.active) return 'host';
     return this._contextPlayerId || this.activePlayerId || 'host';
   },
   getPlayerCount() {
-    if (!this.active) return 1;
+    if (!this.active && !this.stageActive) return 1;
     let count = 0;
-    this.players.forEach(p => { if (p.connected) count++; });
+    this.players.forEach(p => { if (p && p.connected) count++; });
     return Math.max(1, count);
   },
   getConnectedIds() {
@@ -452,6 +458,10 @@ const Coop = {
   },
 
   startNetwork(basePlay, netTransport, meta = {}) {
+    return this.startStage(basePlay, netTransport, meta);
+  },
+
+  _startLegacyNetwork(basePlay, netTransport, meta = {}) {
     this.reset(true);
     this.netMode = true;
     this.setTransport(netTransport);
@@ -973,6 +983,7 @@ const Coop = {
   },
 
   reset(hideBar = true) {
+    if (this._stageReset) { try { this._stageReset(hideBar); } catch (_) {} }
     if (this._netSyncTimer) { clearInterval(this._netSyncTimer); this._netSyncTimer = null; }
     if (this._netInterpTimer) { clearInterval(this._netInterpTimer); this._netInterpTimer = null; }
     if (this._netUnsub) { try { this._netUnsub(); } catch (_) {} this._netUnsub = null; }
@@ -1142,6 +1153,14 @@ const Coop = {
 
   // ---------- Disconnect / Reconnect simulation ----------
   disconnectPeer(playerId = 'peer1', opts = {}) {
+    if (this.stageActive) {
+      if (!playerId || playerId === 'host') return false;
+      const rec = this.players.get(playerId);
+      if (!rec || !rec.connected) return false;
+      this._stageSend('stage:kicked', { targetId: playerId, msg: 'Хост исключил вас из трибуны.' }, playerId);
+      this._handleStagePeerLeave(playerId);
+      return true;
+    }
     if (!this.active || playerId === 'host') return false;
     const rec = this.players.get(playerId);
     if (!rec || !rec.connected) return false;
@@ -2747,7 +2766,7 @@ const Coop = {
 
   _syncChatVisibility() {
     if (!this._chatWrapEl) return;
-    if (!this.active) {
+    if (!this.active && !this.stageActive) {
       this._chatWrapEl.classList.add('hidden');
       return;
     }
@@ -2938,7 +2957,7 @@ const Coop = {
   },
 
   sendChatMessage(rawText) {
-    if (!this.active) return false;
+    if (!this.active && !this.stageActive) return false;
     const text = String(rawText ?? '').trim().slice(0, this._chatMaxLen);
     if (!text) return false;
     const senderId = this.getLocalPlayerId();
@@ -3041,5 +3060,1049 @@ const Coop = {
   }
 };
 
+// ---------- Stage Broadcast Mode (1 Active Controller + Host + Spectators) ----------
+Object.assign(Coop, {
+  stageActive: false,
+  stageLocalId: 'host',
+  activeControllerId: 'host',
+  stageHands: new Set(),
+  _stageOpen: false,
+  _stageOverlayEl: null,
+  _stageSnapTimer: null,
+  _stageHbTimer: null,
+  _stageUnsub: null,
+  _stageStatusUnsub: null,
+  _stageSeq: 0,
+  _stageLastSentHash: '',
+  _stageLastSnapSentAt: 0,
+  _stageLastObjFullAt: 0,
+  _stageLastObjHashes: new Map(),
+  _stageSnapBuf: [],
+  _stageBlockReason: '',
+  _stageLastCtrlAt: 0,
+  _stageHandoffBusy: false,
+  _stageHandoffGraceUntil: 0,
+  _stageLastAudioSentAt: 0,
+  _stageCloseConfirm: false,
+  _stageLocalBlockCheckTimer: null,
+
+  _stageSend(event, payload = {}, to = '*') {
+    if (!this.transport) return;
+    if (typeof this.transport._sendRaw === 'function') {
+      this.transport._sendRaw({
+        kind: 'game',
+        from: this.stageLocalId,
+        to: to || '*',
+        event,
+        payload
+      });
+    } else if (typeof this.transport.send === 'function') {
+      this.transport.send(event, payload);
+    }
+  },
+
+  startStage(basePlay, netTransport, meta = {}) {
+    this.reset(true);
+    this.stageActive = true;
+    this.active = false; // Keep engine in pure solo mode for zero legacy coop conflicts!
+    this.netMode = true;
+    this.setTransport(netTransport);
+    this._netBaseTemplate = basePlay;
+    this._netOnHostLeft = meta.onHostLeft || null;
+    this._netOnKicked = meta.onKicked || null;
+    this.stageLocalId = netTransport.getLocalPlayerId() || 'host';
+    this.activeControllerId = 'host';
+    this.stageHands = new Set();
+    this._stageSeq = 0;
+    this._stageLastSentHash = '';
+    this._stageLastSnapSentAt = 0;
+    this._stageLastObjFullAt = 0;
+    this._stageLastObjHashes = new Map();
+    this._stageSnapBuf = [];
+    this._stageBlockReason = '';
+    this._stageLastCtrlAt = Date.now();
+    this._stageHandoffBusy = false;
+    this._stageCloseConfirm = false;
+    this._netStatusState = 'connected';
+    this._recentlyLeftPeers.clear();
+
+    const pickColor = (pref) => {
+      if (pref) return pref;
+      return this._chatPalette[Math.floor(Math.random() * this._chatPalette.length)];
+    };
+    const localRec = {
+      id: this.stageLocalId,
+      name: String(meta.name || (this.stageLocalId === 'host' ? 'Host' : 'Player')).slice(0, 24),
+      isHost: this.stageLocalId === 'host',
+      connected: true,
+      color: this.stageLocalId === 'host' ? '#38bdf8' : (meta.color || '#fbbf24'),
+      chatColor: pickColor(meta.color || (this.stageLocalId === 'host' ? '#38bdf8' : '#fbbf24')),
+      skinId: meta.skinId || null,
+      lastSeen: Date.now()
+    };
+    this.players.set(this.stageLocalId, localRec);
+    if (this.stageLocalId !== 'host') {
+      this.players.set('host', {
+        id: 'host',
+        name: 'Host',
+        isHost: true,
+        connected: true,
+        color: '#38bdf8',
+        chatColor: '#38bdf8',
+        skinId: null,
+        lastSeen: Date.now()
+      });
+    }
+
+    // Dynamic role-based poll interval to drastically cut Upstash commands
+    if (typeof netTransport === 'object') {
+      netTransport._rolePollFn = () => {
+        if (!this.stageActive) return 1800;
+        if (this.isLocalController()) return 220;
+        return 165;
+      };
+    }
+
+    if (this._stageStatusUnsub) { try { this._stageStatusUnsub(); } catch (_) {} }
+    if (typeof netTransport.onStatus === 'function') {
+      this._stageStatusUnsub = netTransport.onStatus((info) => {
+        if (!this.stageActive) return;
+        this._netStatusState = info?.status || 'connected';
+        this.renderStageOverlay();
+      });
+    }
+
+    netTransport.onPeerEvents({
+      onJoin: (profile) => {
+        if (!this.stageActive) return;
+        const pid = profile?.id;
+        if (!pid || pid === this.stageLocalId) return;
+        this._recentlyLeftPeers.delete(pid);
+        this._ensureStagePeer(pid, profile);
+        this._postSystemChat(`${profile.name || 'Зритель'} подключился к трибуне.`);
+        this._stageBroadcastRoster(pid);
+        // Send a full snapshot promptly if we are the active controller
+        if (this.isLocalController()) {
+          this._stageLastObjFullAt = 0;
+          this._stageLastSentHash = '';
+          this._sendStageSnapshot(true, pid);
+        }
+        this.renderStageOverlay();
+      },
+      onLeave: (pid) => {
+        if (!this.stageActive) return;
+        this._handleStagePeerLeave(pid);
+      }
+    });
+
+    if (this._stageUnsub) { try { this._stageUnsub(); } catch (_) {} }
+    this._stageUnsub = netTransport.onMessage((ev, payload, rawMsg) => {
+      if (!this.stageActive) return;
+      this._handleStageEvent(ev, payload, rawMsg);
+    });
+
+    this.initChatSession();
+    this._syncChatVisibility();
+    this.ensureStageOverlay();
+    this.renderStageOverlay();
+    this._syncSpectatorBodyClass();
+
+    // Adaptive broadcast loop: ONLY active controller sends snapshots!
+    if (this._stageSnapTimer) clearInterval(this._stageSnapTimer);
+    this._stageSnapTimer = setInterval(() => {
+      if (!this.stageActive) return;
+      if (this.isLocalController()) this._sendStageSnapshot(false);
+    }, 135);
+
+    // Low-frequency heartbeat & stale-controller safety check
+    if (this._stageHbTimer) clearInterval(this._stageHbTimer);
+    this._stageHbTimer = setInterval(() => {
+      if (!this.stageActive) return;
+      if (this.isLocalSpectator()) {
+        this._stageSend('stage:hb', { id: this.stageLocalId }, this.isLocalHost() ? '*' : 'host');
+      }
+      if (this.isLocalController()) {
+        const nextBlock = this.getHandoffBlockReason();
+        if (nextBlock !== this._stageBlockReason) {
+          this._stageBlockReason = nextBlock;
+          this.renderStageOverlay();
+        }
+      }
+    }, 4500);
+
+    // Periodically refresh local block reason label on the active controller / host
+    if (this._stageLocalBlockCheckTimer) clearInterval(this._stageLocalBlockCheckTimer);
+    this._stageLocalBlockCheckTimer = setInterval(() => {
+      if (!this.stageActive) return;
+      if (this.isLocalController()) {
+        const r = this.getHandoffBlockReason();
+        if (r !== this._stageBlockReason) {
+          this._stageBlockReason = r;
+          this.renderStageOverlay();
+        }
+      }
+      this.renderStageOverlay();
+    }, 900);
+
+    if (this.stageLocalId !== 'host') {
+      this._stageSend('stage:hello', {
+        id: this.stageLocalId,
+        name: localRec.name,
+        color: localRec.color,
+        skinId: localRec.skinId
+      }, '*');
+    }
+
+    if (typeof GameMenu !== 'undefined') {
+      GameMenu.syncSplitSide?.();
+      GameMenu.syncChatButton?.();
+    }
+    if (typeof Viewport !== 'undefined' && Viewport.syncTouchControls) {
+      Viewport.syncTouchControls(true);
+    }
+  },
+
+  _stageReset(hideUi = true) {
+    if (this._stageSnapTimer) { clearInterval(this._stageSnapTimer); this._stageSnapTimer = null; }
+    if (this._stageHbTimer) { clearInterval(this._stageHbTimer); this._stageHbTimer = null; }
+    if (this._stageLocalBlockCheckTimer) { clearInterval(this._stageLocalBlockCheckTimer); this._stageLocalBlockCheckTimer = null; }
+    if (this._stageUnsub) { try { this._stageUnsub(); } catch (_) {} this._stageUnsub = null; }
+    if (this._stageStatusUnsub) { try { this._stageStatusUnsub(); } catch (_) {} this._stageStatusUnsub = null; }
+    const wasStage = this.stageActive;
+    this.stageActive = false;
+    this.stageLocalId = 'host';
+    this.activeControllerId = 'host';
+    if (this.stageHands) this.stageHands.clear();
+    this._stageSnapBuf = [];
+    this._stageLastObjHashes = new Map();
+    this._stageBlockReason = '';
+    this._stageHandoffBusy = false;
+    this._stageOpen = false;
+    this._stageCloseConfirm = false;
+    if (hideUi && this._stageOverlayEl) {
+      this._stageOverlayEl.classList.add('hidden');
+    }
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.remove('stage-spectator', 'stage-active');
+    }
+    if (wasStage) {
+      if (typeof ScriptEngine !== 'undefined' && ScriptEngine.clearMirroredAudio) ScriptEngine.clearMirroredAudio(0);
+      if (typeof RetroMinigameUI !== 'undefined' && RetroMinigameUI.clearMirror) RetroMinigameUI.clearMirror();
+      if (typeof CoalEvents !== 'undefined' && CoalEvents.clearMirrorEnding) CoalEvents.clearMirrorEnding();
+    }
+  },
+
+  _syncSpectatorBodyClass() {
+    if (typeof document === 'undefined' || !document.body) return;
+    if (!this.stageActive) {
+      document.body.classList.remove('stage-spectator', 'stage-active');
+      return;
+    }
+    const spec = this.isLocalSpectator();
+    document.body.classList.toggle('stage-spectator', spec);
+    document.body.classList.toggle('stage-active', this.stageActive);
+    if (spec && typeof Viewport !== 'undefined') {
+      if (Viewport.play?.keys) {
+        for (const k in Viewport.play.keys) Viewport.play.keys[k] = false;
+      }
+      if (Viewport.thoughtState) {
+        Viewport.thoughtState.alpha = 0;
+        Viewport.thoughtState.suppress = true;
+      }
+      if (typeof GameUI !== 'undefined' && GameUI.isOpen?.()) {
+        try { GameUI.close(true); } catch (_) {}
+      }
+      if (typeof GeneratorMinigameUI !== 'undefined' && GeneratorMinigameUI.forceStop) {
+        try { GeneratorMinigameUI.forceStop(); } catch (_) {}
+      }
+    } else if (!spec && typeof Viewport !== 'undefined' && Viewport.thoughtState) {
+      Viewport.thoughtState.suppress = false;
+    }
+    if (typeof Viewport !== 'undefined' && Viewport.syncTouchControls) {
+      Viewport.syncTouchControls(true);
+    }
+    if (typeof GameMenu !== 'undefined') {
+      GameMenu.syncInventoryButton?.();
+      GameMenu.syncChatButton?.();
+    }
+  },
+
+  _ensureStagePeer(pid, meta = {}) {
+    if (!pid) return null;
+    if (this.players.has(pid)) {
+      const ex = this.players.get(pid);
+      ex.connected = true;
+      ex.lastSeen = Date.now();
+      if (meta.name) ex.name = String(meta.name).slice(0, 24);
+      if (meta.color) { ex.color = meta.color; ex.chatColor = meta.chatColor || meta.color; }
+      if (meta.skinId) ex.skinId = meta.skinId;
+      return ex;
+    }
+    const rec = {
+      id: pid,
+      name: String(meta.name || (pid === 'host' ? 'Host' : 'Зритель')).slice(0, 24),
+      isHost: pid === 'host',
+      connected: true,
+      color: meta.color || (pid === 'host' ? '#38bdf8' : this._chatPalette[Math.floor(Math.random() * this._chatPalette.length)]),
+      chatColor: meta.chatColor || meta.color || (pid === 'host' ? '#38bdf8' : '#fbbf24'),
+      skinId: meta.skinId || null,
+      lastSeen: Date.now()
+    };
+    this.players.set(pid, rec);
+    return rec;
+  },
+
+  _handleStagePeerLeave(pid) {
+    const rec = this.players.get(pid);
+    if (!rec) return;
+    if (rec.connected) {
+      rec.connected = false;
+      this.stageHands.delete(pid);
+      this._postSystemChat(`${rec.name || 'Участник'} покинул трибуну.`);
+    }
+    // If the active controller disconnected, host immediately reclaims control safely
+    if (this.activeControllerId === pid) {
+      if (this.stageLocalId === 'host') {
+        this._promoteLocalToController(null, { fromDisconnect: true });
+      } else {
+        this.activeControllerId = 'host';
+      }
+      this._stageBroadcastRoster('*');
+    }
+    this.renderStageOverlay();
+  },
+
+  _stageBroadcastRoster(targetId = '*') {
+    const list = [];
+    this.players.forEach(p => {
+      if (!p || !p.connected) return;
+      list.push({ id: p.id, name: p.name, color: p.color, chatColor: p.chatColor, skinId: p.skinId, isHost: !!p.isHost });
+    });
+    this._stageSend('stage:roster', {
+      activeControllerId: this.activeControllerId,
+      players: list,
+      hands: Array.from(this.stageHands)
+    }, targetId);
+  },
+
+  getHandoffBlockReason() {
+    if (typeof Viewport !== 'undefined') {
+      if (Viewport.transition?.active) return 'переход между уровнями';
+      if (Viewport.trainCrash?.active) return 'катсцена поезда';
+      if (Viewport.camCutscene?.active) return 'катсцена';
+      if (Viewport.play?.sofaId) return 'игрок сидит на диване';
+      if (Viewport.play?.promptHoldTimer > 0) return 'выполняется действие';
+      if (Viewport.play?.wrapBounds) return 'активен паркур';
+    }
+    if (typeof CoalEvents !== 'undefined') {
+      if (CoalEvents.isBossActive?.()) return 'бой с Углём';
+      if (CoalEvents.isChoiceOrEndingOpen?.()) return 'экран концовки или выбора';
+    }
+    if (typeof Level !== 'undefined') {
+      const curLvl = Level.getCurrentLevel?.();
+      if (curLvl && /parkour|паркур/i.test(curLvl.name || '')) return 'активен паркур';
+    }
+    return '';
+  },
+
+  broadcastAchievementAll(achId) {
+    if (!this.stageActive || !achId) return;
+    this._stageSend('stage:ach_all', { id: String(achId) }, '*');
+  },
+
+  toggleRaiseHand() {
+    if (!this.stageActive || this.isLocalController()) return;
+    const raised = !this.stageHands.has(this.stageLocalId);
+    if (raised) this.stageHands.add(this.stageLocalId);
+    else this.stageHands.delete(this.stageLocalId);
+    this._stageSend('stage:hand', { id: this.stageLocalId, raised }, '*');
+    this.renderStageOverlay();
+  },
+
+  acceptRaisedHand(targetId) {
+    if (!this.stageActive || !this.isLocalController()) return false;
+    if (!targetId || targetId === this.stageLocalId) return false;
+    if (!this.stageHands.has(targetId)) return false;
+    const targetRec = this.players.get(targetId);
+    if (!targetRec || !targetRec.connected) return false;
+    const reason = this.getHandoffBlockReason();
+    if (reason) {
+      this.showToast(`Нельзя передать сейчас: ${reason}`);
+      return false;
+    }
+    return this._initiateHandoffTo(targetId);
+  },
+
+  hostForceTakeControl() {
+    if (!this.stageActive || !this.isLocalHost()) return false;
+    if (this.isLocalController()) return false;
+    // Host force-take also respects critical blockers (rule #2)
+    if (this._stageBlockReason) {
+      this.showToast(`Нельзя забрать управление сейчас: ${this._stageBlockReason}`);
+      return false;
+    }
+    const curCtrl = this.activeControllerId;
+    const curRec = this.players.get(curCtrl);
+    // If active controller hasn't sent a packet in > 8s, reclaim directly
+    if (!curRec || !curRec.connected || (Date.now() - this._stageLastCtrlAt > 8000)) {
+      this._promoteLocalToController(null, { fromDisconnect: true });
+      this._stageBroadcastRoster('*');
+      return true;
+    }
+    this._stageSend('stage:takeover_req', { by: this.stageLocalId }, curCtrl);
+    this.showToast('Запрос на перехват управления...');
+    return true;
+  },
+
+  closeLobbyAsHost() {
+    if (!this.stageActive || !this.isLocalHost()) return;
+    this._stageSend('stage:lobby_closed', { msg: 'Хост закрыл лобби.' }, '*');
+    setTimeout(() => {
+      const cb = this._netOnHostLeft;
+      this.stopNetwork();
+      if (typeof cb === 'function') cb('Лобби закрыто.');
+      else if (typeof window.stopPlay === 'function') window.stopPlay('Лобби закрыто.', false);
+    }, 90);
+  },
+
+  _collectDynamicObjectsDiff(forceFull = false) {
+    if (typeof Level === 'undefined' || !Level.data?.objects) return [];
+    const objs = Level.data.objects;
+    const diff = [];
+    for (let i = 0; i < objs.length; i++) {
+      const o = objs[i];
+      if (!o || !o.id) continue;
+      if (o.type === 'script' || o.type === 'playerSpawn' || o.type === 'folder') continue;
+      const entry = {
+        id: o.id,
+        v: o.visible === false ? 0 : 1,
+        x: Math.round((o.x || 0) * 10) / 10,
+        y: Math.round((o.y || 0) * 10) / 10,
+        r: Math.round((o.rotation || 0) * 10) / 10,
+        op: o.opacity !== undefined ? Math.round(o.opacity * 100) / 100 : 1
+      };
+      if (o.type === 'fragilePlank') entry.br = o._broken ? 1 : 0;
+      if (o.type === 'fragilePlank' && o._breakProgress > 0) entry.bp = Math.round(o._breakProgress * 100) / 100;
+      if (o.type === 'door' && o._open !== undefined) entry.opn = o._open ? 1 : 0;
+      if (o.type === 'prompt') entry.pe = o.enabled === false ? 0 : 1;
+      const hash = JSON.stringify(entry);
+      if (forceFull || this._stageLastObjHashes.get(o.id) !== hash) {
+        this._stageLastObjHashes.set(o.id, hash);
+        diff.push(entry);
+      }
+    }
+    return diff;
+  },
+
+  _applyDynamicObjectsDiff(diff) {
+    if (!Array.isArray(diff) || !diff.length || typeof Level === 'undefined' || !Level.data?.objects) return;
+    let changed = false;
+    const sc = (typeof Viewport !== 'undefined' && Viewport.scene) ? Viewport.scene() : null;
+    for (let i = 0; i < diff.length; i++) {
+      const d = diff[i];
+      const o = (sc && sc.byId?.get(d.id)) || Level.data.objects.find(x => x && x.id === d.id);
+      if (!o) continue;
+      o.visible = d.v !== 0;
+      if (Number.isFinite(d.x)) o.x = d.x;
+      if (Number.isFinite(d.y)) o.y = d.y;
+      if (Number.isFinite(d.r)) o.rotation = d.r;
+      if (Number.isFinite(d.op)) o.opacity = d.op;
+      if (o.type === 'fragilePlank') {
+        o._broken = !!d.br;
+        if (d.bp !== undefined) o._breakProgress = d.bp;
+      }
+      if (o.type === 'door' && d.opn !== undefined) o._open = !!d.opn;
+      if (o.type === 'prompt' && d.pe !== undefined) o.enabled = !!d.pe;
+      if (typeof Viewport !== 'undefined' && Viewport.markDynamic) Viewport.markDynamic(o.id);
+      changed = true;
+    }
+    if (changed && typeof Viewport !== 'undefined' && Viewport.invalidateScene) Viewport.invalidateScene();
+  },
+
+  _sendStageSnapshot(force = false, directTo = '*') {
+    if (!this.stageActive || !this.isLocalController() || this._stageHandoffBusy) return;
+    const now = Date.now();
+    const p = typeof Viewport !== 'undefined' ? Viewport.play : null;
+    if (!p) return;
+    const lvlId = (typeof Level !== 'undefined' && Level.data?.currentLevelId) || null;
+    const termSt = (typeof RetroMinigameUI !== 'undefined' && RetroMinigameUI.exportMirrorState) ? RetroMinigameUI.exportMirrorState() : null;
+    const endSt = (typeof CoalEvents !== 'undefined' && CoalEvents.exportEndingState) ? CoalEvents.exportEndingState() : null;
+    const blockReason = this.getHandoffBlockReason();
+    this._stageBlockReason = blockReason;
+
+    const sendFullObjs = force || (now - this._stageLastObjFullAt > 5000);
+    const objsDiff = this._collectDynamicObjectsDiff(sendFullObjs);
+    if (sendFullObjs) this._stageLastObjFullAt = now;
+
+    const sendAudio = force || (now - this._stageLastAudioSentAt > 1200);
+    const audioList = (sendAudio && typeof ScriptEngine !== 'undefined' && ScriptEngine.exportPlayingAudioState)
+      ? ScriptEngine.exportPlayingAudioState()
+      : null;
+    if (sendAudio) this._stageLastAudioSentAt = now;
+
+    const hashBase = `${lvlId}|${Math.round(p.x)}|${Math.round(p.y)}|${Math.round((p.angle || 0) * 20)}|${Math.round(p.camX)}|${Math.round(p.camY)}|${Math.round((p.zoom || 1) * 100)}|${Viewport.battery?.on ? 1 : 0}|${blockReason}|${objsDiff.length}|${termSt ? 1 : 0}|${endSt ? endSt.kind : ''}`;
+    const idleLongEnough = (now - this._stageLastSnapSentAt) >= 1500;
+    if (!force && !idleLongEnough && !termSt && objsDiff.length === 0 && !sendAudio && hashBase === this._stageLastSentHash) {
+      return; // Idle controller: save Upstash commands!
+    }
+    this._stageLastSentHash = hashBase;
+    this._stageLastSnapSentAt = now;
+    this._stageSeq += 1;
+
+    const snap = {
+      seq: this._stageSeq,
+      t: now,
+      lvlId,
+      x: Math.round(p.x * 10) / 10,
+      y: Math.round(p.y * 10) / 10,
+      vx: Math.round((p.vx || 0) * 10) / 10,
+      vy: Math.round((p.vy || 0) * 10) / 10,
+      a: Math.round((p.angle || 0) * 100) / 100,
+      f: p.facing < 0 ? -1 : 1,
+      m: (Math.hypot(p.vx || 0, p.vy || 0) > 6 || !!p._movingSide) ? 1 : 0,
+      lad: p.ladderId ? 1 : 0,
+      sofa: p.sofaId || null,
+      sk: p.skin?.id || null,
+      fl: Viewport.battery?.on ? 1 : 0,
+      cx: Math.round((p.camX ?? p.x) * 10) / 10,
+      cy: Math.round((p.camY ?? p.y) * 10) / 10,
+      z: Math.round((p.zoom || 1) * 100) / 100,
+      bp: Math.round((Viewport.camCutscene?.barProgress || 0) * 100) / 100,
+      br: blockReason,
+      objs: objsDiff.length ? objsDiff : undefined,
+      fullObj: sendFullObjs ? 1 : undefined,
+      aud: audioList !== null ? audioList : undefined,
+      term: termSt || undefined,
+      end: endSt || undefined
+    };
+    this._stageSend('stage:snap', snap, directTo);
+  },
+
+  _captureFullHandoffState() {
+    const p = typeof Viewport !== 'undefined' ? Viewport.play : null;
+    const lvlId = (typeof Level !== 'undefined' && Level.data?.currentLevelId) || null;
+    const inv = (typeof ScriptEngine !== 'undefined' && Array.isArray(ScriptEngine.inventory))
+      ? ScriptEngine.inventory.map(it => it ? { ...it } : null)
+      : [];
+    const activeSlotIdx = (typeof ScriptEngine !== 'undefined') ? ScriptEngine.activeSlotIdx : -1;
+    const termSnap = (typeof RetroMinigameUI !== 'undefined' && RetroMinigameUI.active && RetroMinigameUI.suspendForHandoff)
+      ? RetroMinigameUI.suspendForHandoff()
+      : null;
+    const objsFull = this._collectDynamicObjectsDiff(true);
+    const audioList = (typeof ScriptEngine !== 'undefined' && ScriptEngine.exportPlayingAudioState)
+      ? ScriptEngine.exportPlayingAudioState()
+      : [];
+    let tweakFlags = null;
+    if (typeof ScriptEngine !== 'undefined' && ScriptEngine._tweakStateFlags instanceof Map) {
+      tweakFlags = [];
+      try {
+        ScriptEngine._tweakStateFlags.forEach((lvlMap, lvlId) => {
+          if (!(lvlMap instanceof Map)) return;
+          const entries = [];
+          lvlMap.forEach((st, gid) => entries.push([gid, st]));
+          tweakFlags.push([lvlId, entries]);
+        });
+      } catch (_) {}
+    }
+    return {
+      lvlId,
+      objs: objsFull,
+      inv,
+      activeSlotIdx,
+      battery: (typeof Viewport !== 'undefined' && Viewport.battery) ? {
+        on: !!Viewport.battery.on,
+        shown: Viewport.battery.shown,
+        alpha: Viewport.battery.alpha
+      } : null,
+      player: p ? {
+        x: p.x, y: p.y, vx: 0, vy: 0, angle: p.angle, targetAngle: p.targetAngle,
+        facing: p.facing, speed: p.speed, gravity: p.gravity, jumpForce: p.jumpForce,
+        jumpMultiplier: p.jumpMultiplier, controlsEnabled: p.controlsEnabled,
+        visible: p.visible, camX: p.camX, camY: p.camY, zoom: p.zoom,
+        camFollow: p.camFollow, camMode: p.camMode, camLockX: p.camLockX, camLockY: p.camLockY,
+        camOffsetX: p.camOffsetX, camOffsetY: p.camOffsetY, camBounds: p.camBounds
+      } : null,
+      audio: audioList,
+      term: termSnap,
+      tweakFlags,
+      runStats: (typeof ScriptEngine !== 'undefined' && ScriptEngine.runStats) ? { ...ScriptEngine.runStats } : null,
+      hands: Array.from(this.stageHands)
+    };
+  },
+
+  _initiateHandoffTo(targetId) {
+    if (this._stageHandoffBusy) return false;
+    this._stageHandoffBusy = true;
+    const state = this._captureFullHandoffState();
+    // Move active script sounds seamlessly into mirror map BEFORE stopping local scripts
+    if (typeof ScriptEngine !== 'undefined') {
+      ScriptEngine.demoteActiveToMirror?.();
+      ScriptEngine.stop?.();
+    }
+    this.activeControllerId = targetId;
+    this.stageHands.delete(targetId); // Clear only the newly accepted player's hand!
+    this._stageSnapBuf = [];
+    this._stageLastCtrlAt = Date.now();
+    this._syncSpectatorBodyClass();
+    this._stageSend('stage:handoff', { targetId, state, hands: Array.from(this.stageHands) }, targetId);
+    this._stageBroadcastRoster('*');
+    const targetName = this.players.get(targetId)?.name || targetId;
+    this._postSystemChat(`Управление передано: ${targetName}.`);
+    this._stageHandoffBusy = false;
+    this.renderStageOverlay();
+    return true;
+  },
+
+  _promoteLocalToController(state, opts = {}) {
+    this.activeControllerId = this.stageLocalId;
+    this.stageHands.delete(this.stageLocalId);
+    this._stageSnapBuf = [];
+    this._stageHandoffGraceUntil = Date.now() + 2000;
+    this._stageLastObjHashes = new Map();
+    this._stageLastObjFullAt = 0;
+    this._stageLastSentHash = '';
+    this._stageLastCtrlAt = Date.now();
+
+    if (typeof CoalEvents !== 'undefined' && CoalEvents.clearMirrorEnding) CoalEvents.clearMirrorEnding();
+
+    if (state) {
+      if (state.lvlId && typeof Level !== 'undefined' && Level.data?.levels?.[state.lvlId] && Level.data.currentLevelId !== state.lvlId) {
+        Level.switchLevel(state.lvlId, { savePrev: false, restoreCam: false });
+        Viewport.invalidateScene?.();
+      }
+      if (Array.isArray(state.objs)) this._applyDynamicObjectsDiff(state.objs);
+      if (state.player && typeof Viewport !== 'undefined' && Viewport.play) {
+        Object.assign(Viewport.play, state.player);
+        Viewport.play.keys = {};
+      }
+      if (typeof ScriptEngine !== 'undefined') {
+        if (Array.isArray(state.inv)) ScriptEngine.inventory = state.inv.map(it => it ? { ...it } : null);
+        if (Number.isFinite(state.activeSlotIdx)) ScriptEngine.activeSlotIdx = state.activeSlotIdx;
+        if (state.runStats) ScriptEngine.runStats = { ...state.runStats };
+        if (Array.isArray(state.tweakFlags) && ScriptEngine._tweakStateFlags instanceof Map) {
+          ScriptEngine._tweakStateFlags.clear();
+          state.tweakFlags.forEach(([lvlId, entries]) => {
+            if (!lvlId || !Array.isArray(entries)) return;
+            const m = new Map();
+            entries.forEach(([gid, st]) => { if (gid) m.set(gid, st); });
+            ScriptEngine._tweakStateFlags.set(lvlId, m);
+          });
+        }
+      }
+      if (state.battery && typeof Viewport !== 'undefined' && Viewport.battery) {
+        Viewport.battery.on = !!state.battery.on;
+        if (typeof state.battery.shown === 'number') Viewport.battery.shown = state.battery.shown;
+        if (typeof state.battery.alpha === 'number') Viewport.battery.alpha = state.battery.alpha;
+      }
+      if (Array.isArray(state.hands)) {
+        this.stageHands = new Set(state.hands.filter(id => id !== this.stageLocalId));
+      }
+    }
+
+    // Promote ALREADY PLAYING mirrored music directly into active sounds (ZERO restart!)
+    if (typeof ScriptEngine !== 'undefined') {
+      ScriptEngine.promoteMirrorToActive?.();
+      if (typeof ScriptEngine.start === 'function' && !ScriptEngine.running) {
+        ScriptEngine.start();
+      }
+    }
+
+    if (state?.term && typeof RetroMinigameUI !== 'undefined' && RetroMinigameUI.importHandoffState) {
+      RetroMinigameUI.importHandoffState(state.term);
+    } else if (typeof RetroMinigameUI !== 'undefined' && RetroMinigameUI._spectatorMode) {
+      RetroMinigameUI.clearMirror();
+    }
+
+    this._syncSpectatorBodyClass();
+    this._stageBroadcastRoster('*');
+    this._sendStageSnapshot(true);
+    this.showToast(opts.fromDisconnect ? 'Вы приняли управление (игрок отключился).' : 'Теперь вы активный игрок!');
+    this.renderStageOverlay();
+  },
+
+  _handleStageEvent(ev, payload) {
+    if (!payload) return;
+    if (ev === 'stage:hello' && payload.id && payload.id !== this.stageLocalId) {
+      this._ensureStagePeer(payload.id, payload);
+      if (this.isLocalHost()) this._stageBroadcastRoster(payload.id);
+      if (this.isLocalController()) this._sendStageSnapshot(true, payload.id);
+      this.renderStageOverlay();
+      return;
+    }
+    if (ev === 'stage:roster') {
+      if (Array.isArray(payload.players)) {
+        const alive = new Set();
+        payload.players.forEach(p => {
+          if (!p || !p.id) return;
+          alive.add(p.id);
+          this._ensureStagePeer(p.id, p);
+        });
+        this.players.forEach((rec, id) => {
+          if (id !== this.stageLocalId && !alive.has(id)) rec.connected = false;
+        });
+      }
+      if (Array.isArray(payload.hands)) {
+        this.stageHands = new Set(payload.hands);
+      }
+      if (payload.activeControllerId && payload.activeControllerId !== this.activeControllerId) {
+        this.activeControllerId = payload.activeControllerId;
+        this._stageSnapBuf = [];
+        this._syncSpectatorBodyClass();
+      }
+      this.renderStageOverlay();
+      return;
+    }
+    if (ev === 'stage:hand' && payload.id) {
+      if (payload.raised) this.stageHands.add(payload.id);
+      else this.stageHands.delete(payload.id);
+      this.renderStageOverlay();
+      return;
+    }
+    if (ev === 'stage:ach_all' && payload.id) {
+      if (typeof GameAchievements !== 'undefined' && typeof GameAchievements.award === 'function') {
+        GameAchievements.award(payload.id, 'solo');
+      }
+      return;
+    }
+    if (ev === 'stage:lobby_closed') {
+      const cb = this._netOnHostLeft;
+      this.stopNetwork();
+      if (typeof cb === 'function') cb(payload.msg || 'Хост закрыл лобби.');
+      else if (typeof window.stopPlay === 'function') window.stopPlay(payload.msg || 'Хост закрыл лобби.', false);
+      return;
+    }
+    if (ev === 'stage:kicked' && (!payload.targetId || payload.targetId === this.stageLocalId)) {
+      const cb = this._netOnHostLeft;
+      this.stopNetwork();
+      if (typeof cb === 'function') cb(payload.msg || 'Вы были исключены из трибуны.');
+      else if (typeof window.stopPlay === 'function') window.stopPlay(payload.msg || 'Вы были исключены из трибуны.', false);
+      return;
+    }
+    if (ev === 'stage:takeover_req') {
+      if (!this.isLocalController()) return;
+      const reason = this.getHandoffBlockReason();
+      if (reason) {
+        this._stageSend('stage:takeover_denied', { reason }, payload.by || 'host');
+        return;
+      }
+      this._initiateHandoffTo(payload.by || 'host');
+      return;
+    }
+    if (ev === 'stage:takeover_denied') {
+      if (this.isLocalHost()) {
+        this.showToast(`Нельзя забрать управление сейчас: ${payload.reason || 'заблокировано'}`);
+      }
+      return;
+    }
+    if (ev === 'stage:handoff' && payload.targetId === this.stageLocalId) {
+      this._promoteLocalToController(payload.state || null);
+      return;
+    }
+    if (ev === 'stage:hb' && payload.id) {
+      const rec = this.players.get(payload.id);
+      if (rec) rec.lastSeen = Date.now();
+      return;
+    }
+    if (ev === 'stage:snap' && this.isLocalSpectator()) {
+      this._stageLastCtrlAt = Date.now();
+      this._stageBlockReason = payload.br || '';
+      if (payload.lvlId && typeof Level !== 'undefined' && Level.data?.levels?.[payload.lvlId] && Level.data.currentLevelId !== payload.lvlId) {
+        Level.switchLevel(payload.lvlId, { savePrev: false, restoreCam: false });
+        if (typeof Viewport !== 'undefined') {
+          Viewport.invalidateScene?.();
+          if (Viewport.play) {
+            Viewport.play.x = payload.x; Viewport.play.y = payload.y;
+            Viewport.play.camX = payload.cx ?? payload.x; Viewport.play.camY = payload.cy ?? payload.y;
+          }
+        }
+        this._stageSnapBuf = [];
+      }
+      if (Array.isArray(payload.objs)) this._applyDynamicObjectsDiff(payload.objs);
+      if (Array.isArray(payload.aud) && typeof ScriptEngine !== 'undefined' && ScriptEngine.applyMirroredAudioState) {
+        ScriptEngine.applyMirroredAudioState(payload.aud);
+      }
+      if (typeof RetroMinigameUI !== 'undefined') {
+        if (payload.term) RetroMinigameUI.applyMirrorState?.(payload.term);
+        else if (RetroMinigameUI._spectatorMode) RetroMinigameUI.clearMirror?.();
+      }
+      if (typeof CoalEvents !== 'undefined') {
+        if (payload.end) CoalEvents.applyMirrorEnding?.(payload.end);
+        else if (CoalEvents._mirrorEndingActive) CoalEvents.clearMirrorEnding?.();
+      }
+
+      // Push snapshot into interpolation ring buffer (eliminates teleporting!)
+      const recvNow = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+      const last = this._stageSnapBuf[this._stageSnapBuf.length - 1];
+      if (!last || payload.seq > last.seq) {
+        this._stageSnapBuf.push({
+          seq: payload.seq,
+          recvAt: recvNow,
+          x: Number(payload.x) || 0,
+          y: Number(payload.y) || 0,
+          vx: Number(payload.vx) || 0,
+          vy: Number(payload.vy) || 0,
+          a: Number(payload.a) || 0,
+          f: payload.f < 0 ? -1 : 1,
+          m: !!payload.m,
+          lad: !!payload.lad,
+          sofa: payload.sofa || null,
+          sk: payload.sk || null,
+          fl: !!payload.fl,
+          cx: Number.isFinite(payload.cx) ? payload.cx : (Number(payload.x) || 0),
+          cy: Number.isFinite(payload.cy) ? payload.cy : (Number(payload.y) || 0),
+          z: Number.isFinite(payload.z) ? payload.z : 1,
+          bp: Number(payload.bp) || 0
+        });
+        if (this._stageSnapBuf.length > 10) this._stageSnapBuf.shift();
+      }
+    }
+  },
+
+  stepStageMirror() {
+    if (!this.stageActive || !this.isLocalSpectator() || typeof Viewport === 'undefined' || !Viewport.play) return;
+    const buf = this._stageSnapBuf;
+    if (!buf.length) return;
+    const isP2P = this.transport?.activeChannel === 'webrtc_p2p' || this.transport?.activeChannel === 'custom_ws';
+    const delayMs = isP2P ? 80 : 185;
+    const now = (typeof performance !== 'undefined') ? performance.now() : Date.now();
+    const renderT = now - delayMs;
+
+    let a = buf[0], b = buf[buf.length - 1];
+    if (buf.length >= 2) {
+      if (renderT <= buf[0].recvAt) {
+        a = b = buf[0];
+      } else if (renderT >= buf[buf.length - 1].recvAt) {
+        a = b = buf[buf.length - 1];
+      } else {
+        for (let i = 0; i < buf.length - 1; i++) {
+          if (buf[i].recvAt <= renderT && renderT <= buf[i + 1].recvAt) {
+            a = buf[i]; b = buf[i + 1];
+            break;
+          }
+        }
+      }
+    }
+    const span = Math.max(1, b.recvAt - a.recvAt);
+    const t = a === b ? 1 : Math.max(0, Math.min(1, (renderT - a.recvAt) / span));
+    const lerp = (u, v) => u + (v - u) * t;
+    const lerpAngle = (u, v) => {
+      const TAU = Math.PI * 2;
+      const d = ((v - u + Math.PI) % TAU + TAU) % TAU - Math.PI;
+      return u + d * t;
+    };
+
+    const p = Viewport.play;
+    p.x = lerp(a.x, b.x);
+    p.y = lerp(a.y, b.y);
+    p.camX = lerp(a.cx, b.cx);
+    p.camY = lerp(a.cy, b.cy);
+    p.zoom = lerp(a.z, b.z);
+    p.angle = lerpAngle(a.a, b.a);
+    p.facing = b.f;
+    p.vx = b.vx;
+    p.vy = b.vy;
+    p._movingSide = b.m;
+    p.moving = b.m;
+    p.ladderId = b.lad ? '__mirror__' : null;
+    p.sofaId = b.sofa || null;
+    if (b.sk && typeof SKINS !== 'undefined' && Array.isArray(SKINS)) {
+      const sk = (typeof CustomSkins !== 'undefined' && CustomSkins.find(b.sk)) || SKINS.find(s => s && s.id === b.sk);
+      if (sk) p.skin = sk;
+    }
+    if (Viewport.battery) {
+      Viewport.battery.on = !!b.fl;
+      Viewport.battery.alpha = b.fl ? 1 : 0;
+    }
+    if (Viewport.camCutscene) {
+      Viewport.camCutscene.barProgress = lerp(a.bp, b.bp);
+      Viewport.camCutscene.barsEnabled = Viewport.camCutscene.barProgress > 0.02;
+    }
+  },
+
+  ensureStageOverlay() {
+    if (this._stageOverlayEl && document.body.contains(this._stageOverlayEl)) return this._stageOverlayEl;
+    const host = document.getElementById('viewport-wrap') || document.body;
+    const el = document.createElement('div');
+    el.id = 'stage-overlay';
+    el.className = 'stage-overlay hidden';
+    host.appendChild(el);
+    ['mousedown', 'mouseup', 'click', 'pointerdown', 'pointerup', 'touchstart', 'touchmove', 'touchend', 'wheel'].forEach(ev => {
+      el.addEventListener(ev, (e) => e.stopPropagation(), { passive: true });
+    });
+    this._stageOverlayEl = el;
+    return el;
+  },
+
+  renderStageOverlay() {
+    if (!this.stageActive) {
+      if (this._stageOverlayEl) this._stageOverlayEl.classList.add('hidden');
+      return;
+    }
+    const el = this.ensureStageOverlay();
+    el.classList.remove('hidden');
+    el.innerHTML = '';
+
+    const code = this.transport?.getRoomCode?.() || '------';
+    const count = this.getPlayerCount();
+    const rtt = this.transport?.rttMs;
+    const pingTxt = Number.isFinite(rtt) ? ` · ${rtt}мс` : '';
+    const chTxt = this._netStatusState === 'reconnecting'
+      ? 'переподкл...'
+      : (this._netStatusState === 'error'
+        ? 'ошибка'
+        : (this.transport?.activeChannel === 'webrtc_p2p' ? 'P2P' : (this.transport?.activeChannel === 'custom_ws' ? 'WS' : (this.transport?.activeChannel === 'vercel_relay' ? 'HTTPS' : 'WSS'))));
+    const activeRec = this.players.get(this.activeControllerId);
+    const activeName = activeRec?.name || (this.activeControllerId === 'host' ? 'Host' : this.activeControllerId);
+    const isCtrl = this.isLocalController();
+    const isHost = this.isLocalHost();
+    const handRaised = this.stageHands.has(this.stageLocalId);
+    const raisedCount = Array.from(this.stageHands).filter(id => this.players.get(id)?.connected).length;
+
+    const topRow = document.createElement('div');
+    topRow.className = 'stage-top-row';
+
+    // Room & Active player pill (Layer 1)
+    const pill = document.createElement('button');
+    pill.type = 'button';
+    pill.className = 'stage-pill';
+    pill.title = 'Нажмите, чтобы скопировать ссылку на трибуну';
+    pill.textContent = `${code} · ${count} · ${chTxt}${pingTxt}`;
+    pill.onclick = () => {
+      const u = new URL(window.location.href);
+      u.searchParams.set('room', code);
+      try { navigator.clipboard?.writeText(u.toString()); } catch (_) {}
+      this.showToast(`Ссылка скопирована (${code})`);
+    };
+
+    const rolePill = document.createElement('button');
+    rolePill.type = 'button';
+    rolePill.className = 'stage-pill stage-role-pill' + (isCtrl ? ' is-ctrl' : '');
+    rolePill.textContent = isCtrl
+      ? `Играете вы${raisedCount > 0 ? ` · ✋ ${raisedCount}` : ''}`
+      : `Играет: ${activeName}${raisedCount > 0 ? ` · ✋ ${raisedCount}` : ''}`;
+    rolePill.onclick = () => { this._stageOpen = !this._stageOpen; this.renderStageOverlay(); };
+
+    topRow.append(pill, rolePill);
+
+    // Always-visible Hand toggle for spectators (mobile-friendly!)
+    if (!isCtrl) {
+      const handBtn = document.createElement('button');
+      handBtn.type = 'button';
+      handBtn.className = 'stage-btn' + (handRaised ? ' is-hand-on' : '');
+      handBtn.textContent = handRaised ? '✋ Опустить' : '✋ Поднять руку';
+      handBtn.onclick = () => this.toggleRaiseHand();
+      topRow.appendChild(handBtn);
+    }
+
+    el.appendChild(topRow);
+
+    if (this._stageOpen) {
+      const panel = document.createElement('div');
+      panel.className = 'stage-panel';
+
+      const head = document.createElement('div');
+      head.className = 'stage-panel-head';
+      const title = document.createElement('span');
+      title.textContent = `УЧАСТНИКИ (${count})`;
+      const closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'stage-mini-btn';
+      closeBtn.textContent = '✕';
+      closeBtn.onclick = () => { this._stageOpen = false; this._stageCloseConfirm = false; this.renderStageOverlay(); };
+      head.append(title, closeBtn);
+      panel.appendChild(head);
+
+      if (this._stageBlockReason) {
+        const lockNote = document.createElement('div');
+        lockNote.className = 'stage-lock-note';
+        lockNote.textContent = `Передача временно недоступна: ${this._stageBlockReason}`;
+        panel.appendChild(lockNote);
+      }
+
+      const list = document.createElement('div');
+      list.className = 'stage-list';
+      this.players.forEach(p => {
+        if (!p || !p.connected) return;
+        const row = document.createElement('div');
+        row.className = 'stage-row';
+
+        const left = document.createElement('div');
+        left.className = 'stage-row-left';
+        const dot = document.createElement('span');
+        dot.className = 'stage-dot';
+        dot.style.background = p.color || '#38bdf8';
+        const nm = document.createElement('span');
+        nm.className = 'stage-name';
+        nm.textContent = p.name + (p.id === this.stageLocalId ? ' (вы)' : '');
+        left.append(dot, nm);
+
+        const right = document.createElement('div');
+        right.className = 'stage-row-right';
+        if (p.id === this.activeControllerId) {
+          const badge = document.createElement('span');
+          badge.className = 'stage-tag is-active';
+          badge.textContent = 'АКТИВНЫЙ';
+          right.appendChild(badge);
+        } else if (this.stageHands.has(p.id)) {
+          const badge = document.createElement('span');
+          badge.className = 'stage-tag is-hand';
+          badge.textContent = '✋';
+          right.appendChild(badge);
+          if (isCtrl) {
+            const acc = document.createElement('button');
+            acc.type = 'button';
+            acc.className = 'stage-mini-btn is-primary';
+            acc.textContent = 'Принять';
+            acc.disabled = !!this._stageBlockReason;
+            acc.title = this._stageBlockReason ? `Нельзя сейчас: ${this._stageBlockReason}` : 'Передать управление этому зрителю';
+            acc.onclick = () => this.acceptRaisedHand(p.id);
+            right.appendChild(acc);
+          }
+        } else if (p.isHost) {
+          const badge = document.createElement('span');
+          badge.className = 'stage-tag';
+          badge.textContent = 'ХОСТ';
+          right.appendChild(badge);
+        }
+
+        row.append(left, right);
+        list.appendChild(row);
+      });
+      panel.appendChild(list);
+
+      const acts = document.createElement('div');
+      acts.className = 'stage-actions';
+      if (isHost && !isCtrl) {
+        const takeBtn = document.createElement('button');
+        takeBtn.type = 'button';
+        takeBtn.className = 'stage-btn is-primary';
+        takeBtn.textContent = 'Забрать управление';
+        takeBtn.disabled = !!this._stageBlockReason;
+        takeBtn.title = this._stageBlockReason ? `Нельзя сейчас: ${this._stageBlockReason}` : 'Принудительно стать активным игроком';
+        takeBtn.onclick = () => this.hostForceTakeControl();
+        acts.appendChild(takeBtn);
+      }
+      if (isHost) {
+        const closeLobbyBtn = document.createElement('button');
+        closeLobbyBtn.type = 'button';
+        closeLobbyBtn.className = 'stage-btn is-danger';
+        closeLobbyBtn.textContent = this._stageCloseConfirm ? 'Точно закрыть?' : 'Закрыть лобби';
+        closeLobbyBtn.onclick = () => {
+          if (!this._stageCloseConfirm) {
+            this._stageCloseConfirm = true;
+            this.renderStageOverlay();
+            return;
+          }
+          this.closeLobbyAsHost();
+        };
+        acts.appendChild(closeLobbyBtn);
+      }
+      if (acts.children.length > 0) panel.appendChild(acts);
+      el.appendChild(panel);
+    }
+  }
+});
+
 window.Coop = Coop;
 window.LocalCoopTransport = LocalCoopTransport;
+
