@@ -67,6 +67,8 @@
           if (typeof GameUI !== 'undefined' && GameUI.close) GameUI.close();
           if (typeof CoalEvents !== 'undefined' && CoalEvents.reset) CoalEvents.reset();
         } catch (_) {}
+        _netTransport = null;
+        clearLobbyRoomCode();
         restorePristineLevelData();
         showLobbyScreen(reasonMsg, isError);
       };
@@ -969,7 +971,7 @@
 
     const canCoop = !!(_config.allowCoop && typeof window.NetCoop !== 'undefined');
     if (canCoop) {
-      const btnMulti = makeMenuBtn('Мультиплеер', 'sg-dot-green', () => {
+      const btnMulti = makeMenuBtn('Трибуна (Co-op)', 'sg-dot-green', () => {
         showBanner('', false);
         setMenuView('coop', _coopRole);
       }, { tag: 'BETA' });
@@ -1176,6 +1178,24 @@
     startMenuMusic();
   }
 
+  function clearLobbyRoomCode() {
+    try {
+      const codeInput = document.getElementById('sg-room-code');
+      if (codeInput) codeInput.value = '';
+      const statusEl = document.getElementById('sg-net-status');
+      if (statusEl) { statusEl.textContent = ''; statusEl.classList.add('hidden'); }
+      const diagEl = document.getElementById('sg-diag');
+      if (diagEl) { diagEl.open = false; diagEl.classList.add('hidden'); }
+      const diagPre = document.getElementById('sg-diag-log');
+      if (diagPre) diagPre.textContent = '';
+      const u = new URL(window.location.href);
+      if (u.searchParams.has('room')) {
+        u.searchParams.delete('room');
+        window.history.replaceState({}, '', u.pathname + u.search + u.hash);
+      }
+    } catch (_) {}
+  }
+
   function hideLobbyScreen() {
     closeDonateModal();
     setSubpanelOpen(false);
@@ -1271,7 +1291,7 @@
       });
       Viewport.render?.();
       if (typeof Coop !== 'undefined' && Coop.showToast) {
-        Coop.showToast(`Комната ${info.roomCode} открыта! Нажмите на бейдж сверху, чтобы скопировать ссылку.`);
+        Coop.showToast(`Трибуна ${info.roomCode} открыта! Нажмите на код сверху, чтобы скопировать.`);
       }
     } catch (err) {
       updateDiagnostics(_netTransport);

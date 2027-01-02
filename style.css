@@ -12255,15 +12255,122 @@ body.stage-spectator #viewport-wrap canvas {
   justify-content: center;
 }
 
+.stage-pill.is-open,
+.stage-btn.is-open {
+  border-color: #60a5fa;
+  background: #232836;
+  color: #ffffff;
+}
+.stage-pill.is-copied,
+.stage-mini-btn.is-copied {
+  border-color: #22c55e !important;
+  background: rgba(34, 197, 94, 0.2) !important;
+  color: #bbf7d0 !important;
+}
+.stage-code-txt {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.08em;
+  color: #93c5fd;
+}
+.stage-code-pill.is-copied .stage-code-txt {
+  color: #bbf7d0;
+  letter-spacing: 0.02em;
+}
+.stage-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.stage-net-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.4);
+  color: #86efac;
+  white-space: nowrap;
+}
+.stage-net-badge.is-err {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+}
+.stage-room-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid #2b303e;
+}
+.stage-room-code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #f8fafc;
+}
+.stage-room-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stage-section-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #64748b;
+  padding: 2px 2px 0;
+}
+.stage-row.is-active-row {
+  border-color: rgba(34, 197, 94, 0.35);
+  background: rgba(34, 197, 94, 0.08);
+}
+.stage-row.is-hand-row {
+  border-color: rgba(245, 158, 11, 0.4);
+  background: rgba(245, 158, 11, 0.08);
+}
+.stage-panel {
+  max-height: 64dvh;
+  overflow-y: auto;
+}
+
 @media (max-width: 640px) {
   .stage-overlay {
     top: max(6px, env(safe-area-inset-top, 0px));
     max-width: calc(100vw - 12px);
+    width: calc(100vw - 12px);
+  }
+  .stage-top-row {
+    gap: 5px;
+    max-width: 100%;
   }
   .stage-pill,
   .stage-btn {
-    padding: 5px 9px;
-    font-size: 11px;
+    padding: 7px 10px;
+    font-size: 11.5px;
+    min-height: 34px;
+  }
+  .stage-panel {
+    width: min(360px, calc(100vw - 12px));
+    max-height: 62dvh;
+    padding: 10px;
+  }
+  .stage-room-code {
+    font-size: 16px;
+  }
+  .stage-mini-btn {
+    padding: 6px 10px;
+    min-height: 32px;
+    font-size: 11.5px;
+  }
+  .stage-actions .stage-btn {
+    min-height: 38px;
   }
 }
 

@@ -7299,6 +7299,8 @@ cancelSpawnPick() {
       }
       if (typeof Coop !== 'undefined' && Coop.active) {
         Coop.drawRemotePlayers(c, zoom, isSide, this._splitViewingPlayerId || Coop.activePlayerId);
+      } else if (typeof Coop !== 'undefined' && Coop.stageActive && Coop.drawStageNameLabel) {
+        Coop.drawStageNameLabel(c, zoom, isSide);
       }
     } else if (showEditor) {
       Builder.render(c, zoom, cx, cy, cv.width, cv.height);

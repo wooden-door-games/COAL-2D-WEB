@@ -2884,6 +2884,7 @@ const Coop = {
     this._chatBadgeEl.classList.toggle('hidden', !show);
     if (show) this._chatBadgeEl.textContent = this._chatUnread > 9 ? '9+' : String(this._chatUnread);
     if (typeof GameMenu !== 'undefined') GameMenu.syncChatButton?.();
+    if (this.stageActive && this.renderStageOverlay) this.renderStageOverlay(false);
   },
 
   _updateChatCounter() {
@@ -3123,6 +3124,10 @@ Object.assign(Coop, {
     this._stageLastCtrlAt = Date.now();
     this._stageHandoffBusy = false;
     this._stageCloseConfirm = false;
+    this._stageCopiedKind = '';
+    this._stageCopiedTimer = null;
+    this._stageLastOverlaySig = '';
+    this._stageLocalSkin = basePlay?.skin || null;
     this._netStatusState = 'connected';
     this._recentlyLeftPeers.clear();
 
@@ -3238,10 +3243,9 @@ Object.assign(Coop, {
         const r = this.getHandoffBlockReason();
         if (r !== this._stageBlockReason) {
           this._stageBlockReason = r;
-          this.renderStageOverlay();
         }
       }
-      this.renderStageOverlay();
+      this.renderStageOverlay(false);
     }, 900);
 
     if (this.stageLocalId !== 'host') {
@@ -3279,6 +3283,9 @@ Object.assign(Coop, {
     this._stageHandoffBusy = false;
     this._stageOpen = false;
     this._stageCloseConfirm = false;
+    this._stageCopiedKind = '';
+    this._stageLastOverlaySig = '';
+    if (this._stageCopiedTimer) { clearTimeout(this._stageCopiedTimer); this._stageCopiedTimer = null; }
     if (hideUi && this._stageOverlayEl) {
       this._stageOverlayEl.classList.add('hidden');
     }
@@ -3562,7 +3569,6 @@ Object.assign(Coop, {
       m: (Math.hypot(p.vx || 0, p.vy || 0) > 6 || !!p._movingSide) ? 1 : 0,
       lad: p.ladderId ? 1 : 0,
       sofa: p.sofaId || null,
-      sk: p.skin?.id || null,
       fl: Viewport.battery?.on ? 1 : 0,
       cx: Math.round((p.camX ?? p.x) * 10) / 10,
       cy: Math.round((p.camY ?? p.y) * 10) / 10,
@@ -3672,7 +3678,9 @@ Object.assign(Coop, {
       }
       if (Array.isArray(state.objs)) this._applyDynamicObjectsDiff(state.objs);
       if (state.player && typeof Viewport !== 'undefined' && Viewport.play) {
+        const ownSkin = this._resolveLocalOwnSkin();
         Object.assign(Viewport.play, state.player);
+        Viewport.play.skin = ownSkin;
         Viewport.play.keys = {};
       }
       if (typeof ScriptEngine !== 'undefined') {
@@ -3905,10 +3913,6 @@ Object.assign(Coop, {
     p.moving = b.m;
     p.ladderId = b.lad ? '__mirror__' : null;
     p.sofaId = b.sofa || null;
-    if (b.sk && typeof SKINS !== 'undefined' && Array.isArray(SKINS)) {
-      const sk = (typeof CustomSkins !== 'undefined' && CustomSkins.find(b.sk)) || SKINS.find(s => s && s.id === b.sk);
-      if (sk) p.skin = sk;
-    }
     if (Viewport.battery) {
       Viewport.battery.on = !!b.fl;
       Viewport.battery.alpha = b.fl ? 1 : 0;
@@ -3917,6 +3921,85 @@ Object.assign(Coop, {
       Viewport.camCutscene.barProgress = lerp(a.bp, b.bp);
       Viewport.camCutscene.barsEnabled = Viewport.camCutscene.barProgress > 0.02;
     }
+  },
+
+  _resolveLocalOwnSkin() {
+    try {
+      const savedId = localStorage.getItem('coal2d_skin');
+      if (savedId) {
+        const found = (typeof CustomSkins !== 'undefined' ? CustomSkins.find(savedId) : null)
+          || (typeof SKINS !== 'undefined' && Array.isArray(SKINS) ? SKINS.find(s => s && s.id === savedId) : null);
+        if (found) return found;
+      }
+    } catch (_) {}
+    if (this._stageLocalSkin) return this._stageLocalSkin;
+    return (typeof SKINS !== 'undefined' && Array.isArray(SKINS)) ? SKINS[0] : null;
+  },
+
+  drawStageNameLabel(c, zoom, isSide) {
+    if (!this.stageActive || typeof Viewport === 'undefined' || !Viewport.play) return;
+    const p = Viewport.play;
+    if (p.visible === false) return;
+    const rec = this.players.get(this.activeControllerId);
+    const label = (rec && rec.name) ? String(rec.name).trim() : '';
+    if (!label) return;
+    const onLadder = !!p.ladderId;
+    const bobY = (!onLadder && isSide && (p._bobAmp || 0) > 0.01) ? -(0.5 - 0.5 * Math.cos(p._bobPhase || 0)) * 0.4 * p._bobAmp : 0;
+    const labelY = p.y + bobY - (p.r || 12) - 10;
+    const fs = Math.max(8, Math.min(12.5, 10.5 / Math.max(0.6, zoom * 0.85)));
+
+    c.save();
+    c.font = `600 ${fs}px Inter, "Segoe UI", sans-serif`;
+    c.textAlign = 'center';
+    c.textBaseline = 'bottom';
+    c.shadowColor = 'rgba(0, 0, 0, 0.92)';
+    c.shadowBlur = Math.max(2.5, 4 / Math.max(0.6, zoom));
+    c.shadowOffsetX = 0;
+    c.shadowOffsetY = Math.max(0.8, 1.1 / Math.max(0.6, zoom));
+    c.fillStyle = this.isLocalController() ? '#dcfce7' : '#ffffff';
+    c.fillText(label, p.x, labelY);
+    c.restore();
+  },
+
+  _copyStageText(text, kind, toastMsg) {
+    const val = String(text || '');
+    const done = () => {
+      this._stageCopiedKind = kind;
+      if (this._stageCopiedTimer) clearTimeout(this._stageCopiedTimer);
+      this._stageCopiedTimer = setTimeout(() => {
+        this._stageCopiedKind = '';
+        this.renderStageOverlay(true);
+      }, 1500);
+      this.showToast(toastMsg);
+      this.renderStageOverlay(true);
+    };
+    const fallback = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = val;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (_) {}
+      done();
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(val).then(done).catch(fallback);
+    } else {
+      fallback();
+    }
+  },
+
+  _leaveStageAsGuest() {
+    const cb = this._netOnHostLeft;
+    this.stopNetwork();
+    if (typeof cb === 'function') cb('');
+    else if (typeof window.stopPlay === 'function') window.stopPlay('', false);
   },
 
   ensureStageOverlay() {
@@ -3933,19 +4016,16 @@ Object.assign(Coop, {
     return el;
   },
 
-  renderStageOverlay() {
+  renderStageOverlay(force = true) {
     if (!this.stageActive) {
       if (this._stageOverlayEl) this._stageOverlayEl.classList.add('hidden');
+      this._stageLastOverlaySig = '';
       return;
     }
-    const el = this.ensureStageOverlay();
-    el.classList.remove('hidden');
-    el.innerHTML = '';
-
     const code = this.transport?.getRoomCode?.() || '------';
     const count = this.getPlayerCount();
     const rtt = this.transport?.rttMs;
-    const pingTxt = Number.isFinite(rtt) ? ` · ${rtt}мс` : '';
+    const pingTxt = Number.isFinite(rtt) ? `${rtt} мс` : '';
     const chTxt = this._netStatusState === 'reconnecting'
       ? 'переподкл...'
       : (this._netStatusState === 'error'
@@ -3957,42 +4037,84 @@ Object.assign(Coop, {
     const isHost = this.isLocalHost();
     const handRaised = this.stageHands.has(this.stageLocalId);
     const raisedCount = Array.from(this.stageHands).filter(id => this.players.get(id)?.connected).length;
+    const unread = !this._chatOpen ? (this._chatUnread || 0) : 0;
+
+    const rosterList = [];
+    this.players.forEach(p => {
+      if (!p || !p.connected) return;
+      rosterList.push(p);
+    });
+    rosterList.sort((a, b) => {
+      const rank = (p) => (p.id === this.activeControllerId ? 0 : (this.stageHands.has(p.id) ? 1 : (p.isHost ? 2 : 3)));
+      const d = rank(a) - rank(b);
+      return d !== 0 ? d : String(a.name || '').localeCompare(String(b.name || ''));
+    });
+
+    const sig = JSON.stringify([
+      code, count, chTxt, pingTxt, this.activeControllerId, activeName, isCtrl ? 1 : 0,
+      handRaised ? 1 : 0, raisedCount, unread, this._chatOpen ? 1 : 0,
+      this._stageOpen ? 1 : 0, this._stageCloseConfirm ? 1 : 0, this._stageCopiedKind || '',
+      this._stageBlockReason || '',
+      rosterList.map(p => `${p.id}:${p.name}:${p.color}:${this.stageHands.has(p.id) ? 1 : 0}`).join('|')
+    ]);
+    if (!force && sig === this._stageLastOverlaySig) return;
+    this._stageLastOverlaySig = sig;
+
+    const el = this.ensureStageOverlay();
+    el.classList.remove('hidden');
+    el.innerHTML = '';
+
+    const copyLinkUrl = () => {
+      const u = new URL(window.location.href);
+      u.searchParams.set('room', code);
+      return u.toString();
+    };
 
     const topRow = document.createElement('div');
     topRow.className = 'stage-top-row';
 
-    // Room & Active player pill (Layer 1)
-    const pill = document.createElement('button');
-    pill.type = 'button';
-    pill.className = 'stage-pill';
-    pill.title = 'Нажмите, чтобы скопировать ссылку на трибуну';
-    pill.textContent = `${code} · ${count} · ${chTxt}${pingTxt}`;
-    pill.onclick = () => {
-      const u = new URL(window.location.href);
-      u.searchParams.set('room', code);
-      try { navigator.clipboard?.writeText(u.toString()); } catch (_) {}
-      this.showToast(`Ссылка скопирована (${code})`);
-    };
+    // One-tap room code copy button
+    const codeBtn = document.createElement('button');
+    codeBtn.type = 'button';
+    codeBtn.className = 'stage-pill stage-code-pill' + (this._stageCopiedKind === 'code' ? ' is-copied' : '');
+    codeBtn.title = 'Скопировать код комнаты';
+    const codeLbl = document.createElement('span');
+    codeLbl.className = 'stage-code-txt';
+    codeLbl.textContent = this._stageCopiedKind === 'code' ? '✓ Скопировано' : code;
+    codeBtn.appendChild(codeLbl);
+    codeBtn.onclick = () => this._copyStageText(code, 'code', `Код комнаты скопирован: ${code}`);
 
+    // Role / Drawer toggle pill
     const rolePill = document.createElement('button');
     rolePill.type = 'button';
-    rolePill.className = 'stage-pill stage-role-pill' + (isCtrl ? ' is-ctrl' : '');
+    rolePill.className = 'stage-pill stage-role-pill' + (isCtrl ? ' is-ctrl' : '') + (this._stageOpen ? ' is-open' : '');
+    rolePill.title = 'Открыть панель трибуны';
     rolePill.textContent = isCtrl
-      ? `Играете вы${raisedCount > 0 ? ` · ✋ ${raisedCount}` : ''}`
-      : `Играет: ${activeName}${raisedCount > 0 ? ` · ✋ ${raisedCount}` : ''}`;
-    rolePill.onclick = () => { this._stageOpen = !this._stageOpen; this.renderStageOverlay(); };
+      ? `Вы · ${count}${raisedCount > 0 ? ` · ✋ ${raisedCount}` : ''}`
+      : `${activeName} · ${count}${raisedCount > 0 ? ` · ✋ ${raisedCount}` : ''}`;
+    rolePill.onclick = () => { this._stageOpen = !this._stageOpen; this._stageCloseConfirm = false; this.renderStageOverlay(true); };
 
-    topRow.append(pill, rolePill);
+    topRow.append(codeBtn, rolePill);
 
-    // Always-visible Hand toggle for spectators (mobile-friendly!)
+    // One-tap Hand toggle for spectators
     if (!isCtrl) {
       const handBtn = document.createElement('button');
       handBtn.type = 'button';
       handBtn.className = 'stage-btn' + (handRaised ? ' is-hand-on' : '');
-      handBtn.textContent = handRaised ? '✋ Опустить' : '✋ Поднять руку';
+      handBtn.textContent = handRaised ? '✋ Опустить' : '✋ Рука';
+      handBtn.title = handRaised ? 'Опустить руку' : 'Поднять руку и попросить управление';
       handBtn.onclick = () => this.toggleRaiseHand();
       topRow.appendChild(handBtn);
     }
+
+    // One-tap Chat toggle
+    const chatBtn = document.createElement('button');
+    chatBtn.type = 'button';
+    chatBtn.className = 'stage-btn stage-chat-btn' + (this._chatOpen ? ' is-open' : '');
+    chatBtn.title = this._chatOpen ? 'Скрыть чат' : 'Открыть чат';
+    chatBtn.textContent = unread > 0 ? `Чат (${unread})` : 'Чат';
+    chatBtn.onclick = () => { this.toggleChat(!this._chatOpen); this.renderStageOverlay(true); };
+    topRow.appendChild(chatBtn);
 
     el.appendChild(topRow);
 
@@ -4002,15 +4124,45 @@ Object.assign(Coop, {
 
       const head = document.createElement('div');
       head.className = 'stage-panel-head';
+      const titleWrap = document.createElement('div');
+      titleWrap.className = 'stage-head-left';
       const title = document.createElement('span');
-      title.textContent = `УЧАСТНИКИ (${count})`;
+      title.textContent = `ТРИБУНА · ${count}`;
+      const netBadge = document.createElement('span');
+      netBadge.className = 'stage-net-badge' + (this._netStatusState === 'error' ? ' is-err' : '');
+      netBadge.textContent = pingTxt ? `${chTxt} · ${pingTxt}` : chTxt;
+      titleWrap.append(title, netBadge);
+
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'stage-mini-btn';
       closeBtn.textContent = '✕';
-      closeBtn.onclick = () => { this._stageOpen = false; this._stageCloseConfirm = false; this.renderStageOverlay(); };
-      head.append(title, closeBtn);
+      closeBtn.setAttribute('aria-label', 'Закрыть панель');
+      closeBtn.onclick = () => { this._stageOpen = false; this._stageCloseConfirm = false; this.renderStageOverlay(true); };
+      head.append(titleWrap, closeBtn);
       panel.appendChild(head);
+
+      // Room invite card with separate copy code & copy link buttons
+      const roomCard = document.createElement('div');
+      roomCard.className = 'stage-room-card';
+      const bigCode = document.createElement('div');
+      bigCode.className = 'stage-room-code';
+      bigCode.textContent = code;
+      const roomBtns = document.createElement('div');
+      roomBtns.className = 'stage-room-btns';
+      const btnCopyCode = document.createElement('button');
+      btnCopyCode.type = 'button';
+      btnCopyCode.className = 'stage-mini-btn' + (this._stageCopiedKind === 'code' ? ' is-copied' : '');
+      btnCopyCode.textContent = this._stageCopiedKind === 'code' ? '✓ Код' : 'Копировать код';
+      btnCopyCode.onclick = () => this._copyStageText(code, 'code', `Код скопирован: ${code}`);
+      const btnCopyLink = document.createElement('button');
+      btnCopyLink.type = 'button';
+      btnCopyLink.className = 'stage-mini-btn is-primary' + (this._stageCopiedKind === 'link' ? ' is-copied' : '');
+      btnCopyLink.textContent = this._stageCopiedKind === 'link' ? '✓ Ссылка' : 'Ссылка';
+      btnCopyLink.onclick = () => this._copyStageText(copyLinkUrl(), 'link', 'Ссылка на трибуну скопирована');
+      roomBtns.append(btnCopyCode, btnCopyLink);
+      roomCard.append(bigCode, roomBtns);
+      panel.appendChild(roomCard);
 
       if (this._stageBlockReason) {
         const lockNote = document.createElement('div');
@@ -4019,12 +4171,16 @@ Object.assign(Coop, {
         panel.appendChild(lockNote);
       }
 
+      const listLbl = document.createElement('div');
+      listLbl.className = 'stage-section-lbl';
+      listLbl.textContent = raisedCount > 0 ? `УЧАСТНИКИ (✋ ${raisedCount})` : 'УЧАСТНИКИ';
+      panel.appendChild(listLbl);
+
       const list = document.createElement('div');
       list.className = 'stage-list';
-      this.players.forEach(p => {
-        if (!p || !p.connected) return;
+      rosterList.forEach(p => {
         const row = document.createElement('div');
-        row.className = 'stage-row';
+        row.className = 'stage-row' + (p.id === this.activeControllerId ? ' is-active-row' : (this.stageHands.has(p.id) ? ' is-hand-row' : ''));
 
         const left = document.createElement('div');
         left.className = 'stage-row-left';
@@ -4041,7 +4197,7 @@ Object.assign(Coop, {
         if (p.id === this.activeControllerId) {
           const badge = document.createElement('span');
           badge.className = 'stage-tag is-active';
-          badge.textContent = 'АКТИВНЫЙ';
+          badge.textContent = 'ИГРАЕТ';
           right.appendChild(badge);
         } else if (this.stageHands.has(p.id)) {
           const badge = document.createElement('span');
@@ -4090,12 +4246,19 @@ Object.assign(Coop, {
         closeLobbyBtn.onclick = () => {
           if (!this._stageCloseConfirm) {
             this._stageCloseConfirm = true;
-            this.renderStageOverlay();
+            this.renderStageOverlay(true);
             return;
           }
           this.closeLobbyAsHost();
         };
         acts.appendChild(closeLobbyBtn);
+      } else {
+        const leaveBtn = document.createElement('button');
+        leaveBtn.type = 'button';
+        leaveBtn.className = 'stage-btn is-danger';
+        leaveBtn.textContent = 'Выйти из трибуны';
+        leaveBtn.onclick = () => this._leaveStageAsGuest();
+        acts.appendChild(leaveBtn);
       }
       if (acts.children.length > 0) panel.appendChild(acts);
       el.appendChild(panel);

@@ -1220,6 +1220,9 @@
             window.electronAPI.saveConfig({ playerSkin: sk.id });
           }
         } catch (_) {}
+        if (typeof Coop !== 'undefined' && Coop.stageActive) {
+          Coop._stageLocalSkin = sk;
+        }
         if (typeof Viewport !== 'undefined' && Viewport.play) {
           const prevSkin = Viewport.play.skin || null;
           Viewport.play.skin = sk;
